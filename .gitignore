@@ -1,0 +1,23 @@
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local machine & IDE config
+local.properties
+*.iml
+.idea/
+.DS_Store
+Thumbs.db
+
+# Release binaries & local M3U exports (APKs are published via GitHub Releases)
+*.apk
+*.aab
+*.keystore
+*.jks
+exported_m3u/
+VIE/
