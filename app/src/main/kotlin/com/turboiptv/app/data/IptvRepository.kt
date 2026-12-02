@@ -340,7 +340,7 @@ class IptvRepository(context: Context) {
     const val BUNDLED_DEFAULT_PLAYLISTS_ASSET = "default_playlists.json"
     const val BUNDLED_DEFAULT_PLAYLIST_ID = "bundled-vie-default"
     const val BUNDLED_FOOTBALL_PLAYLIST_ID = "bundled-football-live"
-    const val CURRENT_BUNDLED_CATALOG_VERSION = 2
+    const val CURRENT_BUNDLED_CATALOG_VERSION = 3
 
     val LEGACY_BUNDLED_PLAYLIST_IDS = setOf(
       BUNDLED_DEFAULT_PLAYLIST_ID,

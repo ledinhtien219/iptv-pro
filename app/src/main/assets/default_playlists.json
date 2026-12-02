@@ -5,7 +5,7 @@
         "url":  null,
         "epgUrl":  null,
         "channelCount":  148,
-        "updatedAt":  1796184409139
+        "updatedAt":  1796184951583
     },
     {
         "id":  "bundled-vie-default",
@@ -13,6 +13,6 @@
         "url":  null,
         "epgUrl":  null,
         "channelCount":  89,
-        "updatedAt":  1796184409139
+        "updatedAt":  1796184951583
     }
 ]

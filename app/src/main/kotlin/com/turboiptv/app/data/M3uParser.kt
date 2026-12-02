@@ -266,12 +266,12 @@ object M3uParser {
   fun inferResolution(text: String): String {
     val upper = text.uppercase()
     return when {
-      upper.contains("4K") || upper.contains("UHD") || upper.contains("2160") -> "4K"
-      upper.contains("1080") || upper.contains("FHD") -> "1080p"
+      upper.contains("4K") || upper.contains("UHD") || upper.contains("2160") || upper.contains("1440P") -> "4K"
+      upper.contains("1080") || upper.contains("1082") || upper.contains("FHD") || upper.contains("50FPS") -> "1080p"
       upper.contains("720") -> "720p"
-      upper.contains("540") -> "540p"
-      upper.contains("480") || upper.contains("SD") -> "480p"
-      upper.contains("HD") -> "1080p"
+      upper.contains("576") || upper.contains("540") -> "540p"
+      upper.contains("480P") || upper.contains("406P") || upper.contains("360P") || upper.contains("240P") || Regex("""\bSD\b""").containsMatchIn(upper) -> "480p"
+      Regex("""\bHD\b""").containsMatchIn(upper) -> "1080p"
       else -> "HD"
     }
   }

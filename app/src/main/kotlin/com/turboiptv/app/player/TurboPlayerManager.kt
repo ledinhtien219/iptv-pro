@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -18,8 +19,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.turboiptv.app.data.IptvRepository
 import com.turboiptv.app.model.AbrLimit
@@ -61,6 +64,14 @@ class TurboPlayerManager(
   private var reconnectAttempts: Int = 0
   private var isAudioDucked: Boolean = false
   private var translationWantsEmbeddedCaptions: Boolean = false
+  private var activeSourceOverride: SourceFormatOverride = SourceFormatOverride.AUTO
+  private var triedFormatFallbackForChannel: Boolean = false
+
+  private enum class SourceFormatOverride {
+    AUTO,
+    FORCE_HLS,
+    FORCE_PROGRESSIVE,
+  }
 
   val audioTapProcessor = StreamPcmAudioTapProcessor()
   var onCueText: ((String) -> Unit)? = null
@@ -131,6 +142,26 @@ class TurboPlayerManager(
         return
       }
 
+      // 1b. Auto fallback between HLS <-> Progressive for extensionless/redirecting IPTV URLs (e.g. TV360, CCTV5, php proxies)
+      val chForFormat = currentChannel
+      if (chForFormat != null && !triedFormatFallbackForChannel && !_playbackState.value.isStopped) {
+        val containerUnsupported = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+          error.cause?.javaClass?.simpleName?.contains("UnrecognizedInputFormat", ignoreCase = true) == true
+        val manifestMalformed = error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+        if (containerUnsupported && activeSourceOverride != SourceFormatOverride.FORCE_HLS) {
+          triedFormatFallbackForChannel = true
+          activeSourceOverride = SourceFormatOverride.FORCE_HLS
+          playChannel(chForFormat, autoPlay = true, isReconnect = true)
+          return
+        }
+        if (manifestMalformed && activeSourceOverride == SourceFormatOverride.FORCE_HLS) {
+          triedFormatFallbackForChannel = true
+          activeSourceOverride = SourceFormatOverride.FORCE_PROGRESSIVE
+          playChannel(chForFormat, autoPlay = true, isReconnect = true)
+          return
+        }
+      }
+
       // 2. Auto-reconnect with exponential backoff on transient network/live stream drops
       val isRetriableError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
@@ -194,6 +225,12 @@ class TurboPlayerManager(
     if (!isReconnect) {
       reconnectJob?.cancel()
       reconnectAttempts = 0
+      triedFormatFallbackForChannel = false
+      activeSourceOverride = if (shouldPreferHlsForUrl(channel.streamUrl)) {
+        SourceFormatOverride.FORCE_HLS
+      } else {
+        SourceFormatOverride.AUTO
+      }
     }
 
     val player = exoPlayer ?: run {
@@ -453,6 +490,22 @@ class TurboPlayerManager(
     }
   }
 
+  private fun shouldPreferHlsForUrl(url: String): Boolean {
+    val lower = url.lowercase(Locale.ROOT)
+    val pathNoQuery = lower.substringBefore('?')
+    if (pathNoQuery.endsWith(".m3u8") || pathNoQuery.endsWith(".m3u") || pathNoQuery.endsWith(".mpd") || pathNoQuery.endsWith(".ts") || pathNoQuery.endsWith(".mp4")) {
+      return false // DefaultMediaSourceFactory already infers these extensions accurately
+    }
+    return lower.contains("tv360") ||
+      lower.contains("m3u8") ||
+      lower.contains("/hls/") ||
+      lower.contains("relinkerservlet") ||
+      lower.contains(".php?") ||
+      lower.contains("workers.dev") ||
+      lower.contains("/cctv") ||
+      lower.contains("got.htm")
+  }
+
   private fun buildChannelMediaSource(channel: Channel): androidx.media3.exoplayer.source.MediaSource {
     val headers = buildMap {
       channel.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
@@ -466,12 +519,24 @@ class TurboPlayerManager(
         }
       }
 
-    val mediaItem = MediaItem.Builder()
+    val mediaItemBuilder = MediaItem.Builder()
       .setUri(channel.streamUrl)
       .setMediaId(channel.id)
-      .build()
 
-    return DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+    return when (activeSourceOverride) {
+      SourceFormatOverride.FORCE_HLS -> {
+        val hlsItem = mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8).build()
+        HlsMediaSource.Factory(dataSourceFactory)
+          .setAllowChunklessPreparation(true)
+          .createMediaSource(hlsItem)
+      }
+      SourceFormatOverride.FORCE_PROGRESSIVE -> {
+        ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItemBuilder.build())
+      }
+      SourceFormatOverride.AUTO -> {
+        DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItemBuilder.build())
+      }
+    }
   }
 
   private fun buildPlayer(settings: PlayerSettings, restoreChannel: Boolean) {
