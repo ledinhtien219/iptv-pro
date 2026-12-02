@@ -192,7 +192,10 @@ class IptvRepository(context: Context) {
         return@withContext loaded
       }
     }
-    PlayerSettings(translation = TranslationSettings(autoDirectionMigrated = true))
+    PlayerSettings(
+      bundledCatalogVersion = CURRENT_BUNDLED_CATALOG_VERSION,
+      translation = TranslationSettings(autoDirectionMigrated = true),
+    )
   }
 
   suspend fun saveSettings(settings: PlayerSettings) = withContext(Dispatchers.IO) {
@@ -336,6 +339,14 @@ class IptvRepository(context: Context) {
     const val BUNDLED_DEFAULT_CHANNELS_ASSET = "default_channels.json"
     const val BUNDLED_DEFAULT_PLAYLISTS_ASSET = "default_playlists.json"
     const val BUNDLED_DEFAULT_PLAYLIST_ID = "bundled-vie-default"
+    const val BUNDLED_FOOTBALL_PLAYLIST_ID = "bundled-football-live"
+    const val CURRENT_BUNDLED_CATALOG_VERSION = 2
+
+    val LEGACY_BUNDLED_PLAYLIST_IDS = setOf(
+      BUNDLED_DEFAULT_PLAYLIST_ID,
+      BUNDLED_FOOTBALL_PLAYLIST_ID,
+      "c08dc262-cb5f-4e19-a788-e550f6ef254d",
+    )
 
     private val LEGACY_DEMO_CHANNEL_IDS = setOf(
       "vtv3-hd",

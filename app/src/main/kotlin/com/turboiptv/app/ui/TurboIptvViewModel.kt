@@ -100,6 +100,11 @@ data class TurboUiState(
     get() {
       val defaults = listOf(CATEGORY_ALL, CATEGORY_RECENT, CATEGORY_FAVORITE)
       val preferredBranchOrder = listOf(
+        "Bóng Đá Việt Nam",
+        "Giải Hàng Đầu Châu Âu",
+        "Chuyên Bóng Đá & CLB",
+        "Bóng Đá Châu Mỹ",
+        "Bóng Đá Châu Á & Ả Rập",
         "VTV",
         "HTV & HTVC",
         "ON / VTVcab",
@@ -150,11 +155,12 @@ data class TurboUiState(
     get() {
       val q = searchQuery.trim().lowercase()
       val base = when (selectedCategory) {
-        CATEGORY_ALL -> scopedChannels
+        CATEGORY_ALL -> scopedChannels.distinctBy { it.streamUrl }
         CATEGORY_RECENT -> scopedChannels
           .filter { it.lastWatchedAt > 0L }
           .sortedByDescending { it.lastWatchedAt }
-        CATEGORY_FAVORITE -> scopedChannels.filter { it.isFavorite }
+          .distinctBy { it.streamUrl }
+        CATEGORY_FAVORITE -> scopedChannels.filter { it.isFavorite }.distinctBy { it.streamUrl }
         else -> scopedChannels.filter { it.group.equals(selectedCategory, ignoreCase = true) }
       }
       if (q.isEmpty()) return base
@@ -286,9 +292,34 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
 
       var channels = loadedChannels
       var playlists = loadedPlaylists
+      var activeSettings = settings
+
+      // Auto-upgrade bundled default catalog (e.g. v2.11 curated 5-branch 100%-live football + VIE TV)
+      // while preserving user's custom added playlists, favorites, and all settings/API keys!
+      if (activeSettings.bundledCatalogVersion < IptvRepository.CURRENT_BUNDLED_CATALOG_VERSION) {
+        val (freshBundledPlaylists, freshBundledChannels) = repository.loadBundledDefaultBundle(
+          smartBranching = activeSettings.smartBranching,
+        )
+        if (freshBundledChannels.isNotEmpty()) {
+          val favoriteUrls = channels.filter { it.isFavorite }.map { it.streamUrl }.toSet()
+          val customChannels = channels.filterNot { it.playlistId in IptvRepository.LEGACY_BUNDLED_PLAYLIST_IDS }
+          val customPlaylists = playlists.filterNot { it.id in IptvRepository.LEGACY_BUNDLED_PLAYLIST_IDS }
+          val mergedBundled = freshBundledChannels.map { ch ->
+            if (ch.streamUrl in favoriteUrls) ch.copy(isFavorite = true) else ch
+          }
+          channels = mergedBundled + customChannels
+          playlists = freshBundledPlaylists + customPlaylists
+          activeSettings = activeSettings.copy(bundledCatalogVersion = IptvRepository.CURRENT_BUNDLED_CATALOG_VERSION)
+          launch(Dispatchers.IO) {
+            repository.saveChannels(channels)
+            repository.savePlaylists(playlists)
+            repository.saveSettings(activeSettings)
+          }
+        }
+      }
 
       // Only run broadcaster splitting OFF the Main Thread when needed (never stalls TV UI!)
-      if (settings.smartBranching && channels.isNotEmpty() && channels.any { it.group == "Trực tiếp" || it.group == "Thể thao" || it.group == "Undefined" }) {
+      if (activeSettings.smartBranching && channels.isNotEmpty() && channels.any { it.group == "Trực tiếp" || it.group == "Thể thao" || it.group == "Undefined" }) {
         val split = withContext(Dispatchers.Default) {
           M3uParser.applyBroadcasterSplitting(channels, enabled = true)
         }
@@ -309,7 +340,7 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
         launch(Dispatchers.IO) { repository.savePlaylists(playlists) }
       }
 
-      val initialChannel = settings.lastChannelId?.let { lastId ->
+      val initialChannel = activeSettings.lastChannelId?.let { lastId ->
         channels.firstOrNull { it.id == lastId }
       } ?: channels.firstOrNull()
 
@@ -318,7 +349,7 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
           channels = channels,
           playlists = playlists,
           selectedChannelId = initialChannel?.id,
-          settings = settings,
+          settings = activeSettings,
           isFullscreen = initialChannel != null,
           isInitialLoading = false,
           channelZapBannerTick = if (initialChannel != null && initialChannel.id != alreadyStartedChannelId) {

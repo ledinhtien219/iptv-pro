@@ -1545,7 +1545,7 @@ class LiveTranslationCoordinator(
 
   companion object {
     private val vietnameseChannelGroups = setOf(
-      "VTV", "HTV & HTVC", "ON / VTVcab", "SCTV", "K+", "Trung ương", "Địa phương", "Hải ngoại & Khác",
+      "Bóng Đá Việt Nam", "VTV", "HTV & HTVC", "ON / VTVcab", "SCTV", "K+", "Trung ương", "Địa phương", "Hải ngoại & Khác",
     )
 
     private val explicitForeignInVnBucketRegex = Regex(

@@ -266,6 +266,7 @@ data class PlayerSettings(
   val lastChannelId: String? = null,
   val autoCheckUpdates: Boolean = true,
   val skippedUpdateVersion: String = "",
+  val bundledCatalogVersion: Int = 0,
   val translation: TranslationSettings = TranslationSettings(),
 )
 

@@ -1,18 +1,18 @@
 [
     {
+        "id":  "bundled-football-live",
+        "name":  "Bóng Đá Hàng Đầu (Sống 100%)",
+        "url":  null,
+        "epgUrl":  null,
+        "channelCount":  148,
+        "updatedAt":  1796184409139
+    },
+    {
         "id":  "bundled-vie-default",
         "name":  "VIE Tổng hợp (Mặc định)",
         "url":  null,
         "epgUrl":  null,
         "channelCount":  89,
-        "updatedAt":  1795673958206
-    },
-    {
-        "id":  "c08dc262-cb5f-4e19-a788-e550f6ef254d",
-        "name":  "Bóng đá Quốc tế",
-        "url":  "https://iptv-org.github.io/iptv/categories/sports.m3u",
-        "epgUrl":  null,
-        "channelCount":  327,
-        "updatedAt":  1795744106917
+        "updatedAt":  1796184409139
     }
 ]

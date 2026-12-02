@@ -182,6 +182,17 @@ class M3uParserTest {
     assertEquals("Bicolor+", split[6].group)
     // Single isolated channel stays neatly in generic bucket
     assertEquals("Thể thao", split[7].group)
+
+    // Curated 5 football branches must NEVER be overwritten by smart broadcaster splitting
+    val curated = listOf(
+      Channel(id = "c1", name = "beIN Sports 1 France (720p)", streamUrl = "https://c1.m3u8", group = "Giải Hàng Đầu Châu Âu"),
+      Channel(id = "c2", name = "Real Madrid TV (1080p)", streamUrl = "https://c2.m3u8", group = "Chuyên Bóng Đá & CLB"),
+      Channel(id = "c3", name = "VTV3 HD (720p)", streamUrl = "https://c3.m3u8", group = "Bóng Đá Việt Nam"),
+    )
+    val preserved = M3uParser.applyBroadcasterSplitting(curated, enabled = true)
+    assertEquals("Giải Hàng Đầu Châu Âu", preserved[0].group)
+    assertEquals("Chuyên Bóng Đá & CLB", preserved[1].group)
+    assertEquals("Bóng Đá Việt Nam", preserved[2].group)
   }
 
   @Test

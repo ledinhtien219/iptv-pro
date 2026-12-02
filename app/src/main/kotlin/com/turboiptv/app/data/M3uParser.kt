@@ -62,6 +62,14 @@ object M3uParser {
     "golf", "tennis", "football", "soccer", "racing", "motor", "formula", "cricket",
   )
 
+  val CURATED_PRESERVED_GROUPS = setOf(
+    "Bóng Đá Việt Nam",
+    "Giải Hàng Đầu Châu Âu",
+    "Chuyên Bóng Đá & CLB",
+    "Bóng Đá Châu Mỹ",
+    "Bóng Đá Châu Á & Ả Rập",
+  )
+
   fun parseWithMetadata(
     content: String,
     fallbackName: String? = null,
@@ -273,6 +281,10 @@ object M3uParser {
     rawGroup: String?,
     smartBranching: Boolean = true,
   ): String {
+    val cleanedRaw = rawGroup?.trim()
+    if (!cleanedRaw.isNullOrBlank() && cleanedRaw in CURATED_PRESERVED_GROUPS) {
+      return cleanedRaw
+    }
     if (smartBranching) {
       classifyBroadcaster(name)?.let { return it }
     }
@@ -313,16 +325,20 @@ object M3uParser {
   ): List<Channel> {
     if (!enabled || channels.isEmpty()) return channels
 
-    // Pass 1: apply known Vietnamese + International broadcaster mapping
+    // Pass 1: apply known Vietnamese + International broadcaster mapping (preserving curated football branches)
     val pass1 = channels.map { ch ->
-      val known = classifyBroadcaster(ch.name)
-      if (known != null) {
-        ch.copy(
-          group = known,
-          headerSubtitle = if (ch.isLive) "$known • Trực tiếp" else "$known • Phim",
-        )
-      } else {
+      if (ch.group in CURATED_PRESERVED_GROUPS) {
         ch
+      } else {
+        val known = classifyBroadcaster(ch.name)
+        if (known != null) {
+          ch.copy(
+            group = known,
+            headerSubtitle = if (ch.isLive) "$known • Trực tiếp" else "$known • Phim",
+          )
+        } else {
+          ch
+        }
       }
     }
 
