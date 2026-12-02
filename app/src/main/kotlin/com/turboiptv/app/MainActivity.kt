@@ -15,9 +15,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.Rational
 import android.view.KeyEvent
+import android.view.OrientationEventListener
 import android.view.Surface as AndroidSurface
 import android.view.WindowManager
 import android.widget.Toast
@@ -61,12 +63,21 @@ class MainActivity : ComponentActivity() {
   private var lastBackPressedMs: Long = 0L
   private var pendingInstallApkFile: File? = null
 
+  // Tracks temporary orientation lock requested by button tap (fullscreen <-> portrait),
+  // automatically releasing back to sensor when the user physically rotates to match it.
+  private enum class OrientationLock { NONE, LANDSCAPE, PORTRAIT }
+  private var activeOrientationLock: OrientationLock = OrientationLock.NONE
+  private var orientationLockAppliedAtMs: Long = 0L
+  private var orientationEventListener: OrientationEventListener? = null
+
   private val isTvOrBoxDevice: Boolean by lazy {
     val uiModeManager = getSystemService(UI_MODE_SERVICE) as? UiModeManager
     val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     val noTouchscreen = !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-    // Also detect generic AOSP Android TV Boxes whose natural (ROTATION_0) HDMI display is landscape
+    val hasTelephony = packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+    val smallestWidthDp = resources.configuration.smallestScreenWidthDp
+    // Only consider naturalLandscape heuristic for large-screen non-phone HDMI boxes (never phones!)
     val metrics = resources.displayMetrics
     @Suppress("DEPRECATION")
     val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -79,7 +90,39 @@ class MainActivity : ComponentActivity() {
     } else {
       metrics.heightPixels > metrics.widthPixels
     }
-    isTvUiMode || noTouchscreen || hasLeanback || naturalLandscape
+    val isGenericHdmiBox = !hasTelephony && smallestWidthDp >= 600 && naturalLandscape
+    isTvUiMode || noTouchscreen || hasLeanback || isGenericHdmiBox
+  }
+
+  private fun isSystemAutoRotateEnabled(): Boolean {
+    return runCatching {
+      Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 1
+    }.getOrDefault(true)
+  }
+
+  private fun setupPhoneOrientationListener() {
+    if (isTvOrBoxDevice) return
+    orientationEventListener = object : OrientationEventListener(this) {
+      override fun onOrientationChanged(orientation: Int) {
+        if (orientation == ORIENTATION_UNKNOWN) return
+        if (activeOrientationLock == OrientationLock.NONE) return
+        if (!isSystemAutoRotateEnabled()) return
+        // Brief settle period after programmatic button rotation so we don't ping-pong immediately
+        if (System.currentTimeMillis() - orientationLockAppliedAtMs < 900L) return
+
+        val physicallyPortrait = orientation <= 35 || orientation >= 325 || (orientation in 145..215)
+        val physicallyLandscape = (orientation in 55..125) || (orientation in 235..305)
+
+        val matched = (activeOrientationLock == OrientationLock.LANDSCAPE && physicallyLandscape) ||
+          (activeOrientationLock == OrientationLock.PORTRAIT && physicallyPortrait)
+        if (matched) {
+          activeOrientationLock = OrientationLock.NONE
+          requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+      }
+    }.also { listener ->
+      if (listener.canDetectOrientation()) listener.enable()
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,6 +134,7 @@ class MainActivity : ComponentActivity() {
     )
     WindowCompat.setDecorFitsSystemWindows(window, false)
     configureDisplayCutoutMode()
+    setupPhoneOrientationListener()
     handleIncomingIntent(intent)
 
     setContent {
@@ -226,12 +270,19 @@ class MainActivity : ComponentActivity() {
         }
 
         // Apply true edge-to-edge immersive fullscreen hiding notification/status & nav bars
-        LaunchedEffect(uiState.isFullscreen, uiState.settings.autoRotateFullscreen, uiState.isInPipMode) {
-          isFullscreenActive = uiState.isFullscreen && !uiState.isInPipMode
+        LaunchedEffect(
+          uiState.isFullscreen,
+          uiState.showSettings,
+          uiState.settings.autoRotateFullscreen,
+          uiState.isInPipMode,
+        ) {
+          val effectiveFullscreen = uiState.isFullscreen && !uiState.showSettings && !uiState.isInPipMode
+          isFullscreenActive = effectiveFullscreen
           if (!uiState.isInPipMode) {
             applyFullscreenMode(
-              fullscreen = uiState.isFullscreen,
+              fullscreen = effectiveFullscreen,
               autoRotateLandscape = uiState.settings.autoRotateFullscreen,
+              isSettingsOpen = uiState.showSettings,
             )
           }
         }
@@ -629,13 +680,61 @@ class MainActivity : ComponentActivity() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
+
+    // Smooth YouTube-style physical rotation sync on Phones (Portrait <-> Landscape Fullscreen)
+    val state = viewModel.uiState.value
+    val isPhoneDevice = !isTvOrBoxDevice && newConfig.smallestScreenWidthDp < 600
+    if (isPhoneDevice) {
+      // If we snapped back to Portrait after exiting fullscreen and system user_rotation is Portrait,
+      // release the lock so subsequent manual or sensor rotations to Landscape work immediately!
+      if (activeOrientationLock == OrientationLock.PORTRAIT && newConfig.orientation == Configuration.ORIENTATION_PORTRAIT) {
+        val sysUserRot = runCatching {
+          Settings.System.getInt(contentResolver, Settings.System.USER_ROTATION, AndroidSurface.ROTATION_0)
+        }.getOrDefault(AndroidSurface.ROTATION_0)
+        val userRotIsPortrait = sysUserRot == AndroidSurface.ROTATION_0 || sysUserRot == AndroidSurface.ROTATION_180
+        if (!isSystemAutoRotateEnabled() && userRotIsPortrait) {
+          window.decorView.postDelayed({
+            if (activeOrientationLock == OrientationLock.PORTRAIT &&
+              resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+            ) {
+              activeOrientationLock = OrientationLock.NONE
+              requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+          }, 350L)
+        }
+      }
+
+      if (!state.showSettings && !state.isInPipMode && state.channels.isNotEmpty() && state.settings.autoRotateFullscreen) {
+        when (newConfig.orientation) {
+          Configuration.ORIENTATION_LANDSCAPE -> {
+            if (!state.isFullscreen && activeOrientationLock != OrientationLock.PORTRAIT) {
+              viewModel.setFullscreen(true)
+            }
+          }
+          Configuration.ORIENTATION_PORTRAIT -> {
+            if (state.isFullscreen && activeOrientationLock != OrientationLock.LANDSCAPE) {
+              viewModel.setFullscreen(false)
+            }
+          }
+        }
+      }
+    }
+
+    configureDisplayCutoutMode()
     if (isFullscreenActive) {
-      configureDisplayCutoutMode()
       hideSystemBarsImmersive()
       window.decorView.post {
         if (isFullscreenActive) hideSystemBarsImmersive()
       }
+    } else {
+      showSystemBars()
     }
+  }
+
+  override fun onDestroy() {
+    orientationEventListener?.disable()
+    orientationEventListener = null
+    super.onDestroy()
   }
 
   override fun onStop() {
@@ -693,9 +792,16 @@ class MainActivity : ComponentActivity() {
     }
   }
 
-  private fun applyFullscreenMode(fullscreen: Boolean, autoRotateLandscape: Boolean) {
+  private fun applyFullscreenMode(
+    fullscreen: Boolean,
+    autoRotateLandscape: Boolean,
+    isSettingsOpen: Boolean = false,
+  ) {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     configureDisplayCutoutMode()
+
+    val isPhoneDevice = !isTvOrBoxDevice && resources.configuration.smallestScreenWidthDp < 600
+    val currentOrientation = resources.configuration.orientation
 
     if (fullscreen) {
       window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -703,14 +809,32 @@ class MainActivity : ComponentActivity() {
       window.decorView.post {
         if (isFullscreenActive) hideSystemBarsImmersive()
       }
-      if (autoRotateLandscape && !isTvOrBoxDevice) {
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      if (autoRotateLandscape && isPhoneDevice) {
+        if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) {
+          // User tapped Fullscreen while in Portrait: smoothly rotate to Landscape
+          // (OrientationEventListener will unlock back to sensor once device is physically rotated)
+          activeOrientationLock = OrientationLock.LANDSCAPE
+          orientationLockAppliedAtMs = System.currentTimeMillis()
+          requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else if (activeOrientationLock != OrientationLock.LANDSCAPE) {
+          // Already physically in Landscape: stay unlocked so rotating back to Portrait exits fullscreen cleanly
+          activeOrientationLock = OrientationLock.NONE
+          requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
       }
     } else {
       window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
       showSystemBars()
-      if (!isTvOrBoxDevice) {
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+      if (isPhoneDevice) {
+        if (autoRotateLandscape && !isSettingsOpen && currentOrientation == Configuration.ORIENTATION_LANDSCAPE) {
+          // User tapped Back / Exit Fullscreen while in Landscape: cleanly return phone to Portrait!
+          activeOrientationLock = OrientationLock.PORTRAIT
+          orientationLockAppliedAtMs = System.currentTimeMillis()
+          requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+          activeOrientationLock = OrientationLock.NONE
+          requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
       }
     }
   }

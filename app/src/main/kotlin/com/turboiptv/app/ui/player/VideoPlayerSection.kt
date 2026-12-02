@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -405,15 +406,21 @@ fun VideoPlayerSection(
       },
     contentAlignment = Alignment.Center,
   ) {
-    // Video Surface constrained by Aspect Ratio choice
+    // Video Surface constrained cleanly inside (maxWidth, maxHeight) without clipping on 20:9 landscape phones
     val videoSurfaceModifier = when (aspectRatio) {
-      VideoAspectRatio.RATIO_16_9 -> Modifier
-        .fillMaxSize()
-        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
+      VideoAspectRatio.RATIO_16_9 -> {
+        val targetRatio = 16f / 9f
+        val fitWidth = (maxHeight * targetRatio).coerceAtMost(maxWidth)
+        val fitHeight = (fitWidth / targetRatio).coerceAtMost(maxHeight)
+        Modifier.size(width = fitWidth, height = fitHeight)
+      }
 
-      VideoAspectRatio.RATIO_4_3 -> Modifier
-        .fillMaxHeight()
-        .aspectRatio(4f / 3f, matchHeightConstraintsFirst = true)
+      VideoAspectRatio.RATIO_4_3 -> {
+        val targetRatio = 4f / 3f
+        val fitWidth = (maxHeight * targetRatio).coerceAtMost(maxWidth)
+        val fitHeight = (fitWidth / targetRatio).coerceAtMost(maxHeight)
+        Modifier.size(width = fitWidth, height = fitHeight)
+      }
 
       else -> Modifier.fillMaxSize()
     }
@@ -439,6 +446,7 @@ fun VideoPlayerSection(
           )
           useController = false
           setShutterBackgroundColor(android.graphics.Color.BLACK)
+          setKeepContentOnPlayerReset(true)
           keepScreenOn = true
           this.resizeMode = resizeMode
           this.subtitleView?.visibility = if (hideNativeSubtitles) android.view.View.GONE else android.view.View.VISIBLE
@@ -446,17 +454,28 @@ fun VideoPlayerSection(
         }
       },
       update = { view ->
+        var layoutDirty = false
         if (view.player !== player) {
           view.player = player
+          layoutDirty = true
         }
         if (view.resizeMode != resizeMode) {
           view.resizeMode = resizeMode
+          layoutDirty = true
         }
         val expectedSubVis = if (hideNativeSubtitles) android.view.View.GONE else android.view.View.VISIBLE
         if (view.subtitleView?.visibility != expectedSubVis) {
           view.subtitleView?.visibility = expectedSubVis
         }
-        view.requestLayout()
+        if (layoutDirty) {
+          view.requestLayout()
+        }
+      },
+      onReset = { view ->
+        // Keep the existing SurfaceView/PlayerView bound smoothly across movableContentOf relocations
+        if (view.player !== player) {
+          view.player = player
+        }
       },
       onRelease = { view ->
         view.player = null
@@ -721,6 +740,7 @@ fun VideoPlayerSection(
               colors = listOf(Color(0xD9000000), Color.Transparent),
             ),
           )
+          .displayCutoutPadding()
           .padding(horizontal = 20.dp, vertical = 12.dp),
       ) {
         IconButton(
@@ -1035,6 +1055,7 @@ fun VideoPlayerSection(
               colors = listOf(Color.Transparent, Color(0xCC000000)),
             ),
           )
+          .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
           .padding(
             horizontal = if (isFullscreen) 22.dp else 10.dp,
             vertical = if (isFullscreen) 16.dp else 8.dp,
