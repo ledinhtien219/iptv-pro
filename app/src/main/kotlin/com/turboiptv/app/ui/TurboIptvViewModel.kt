@@ -23,6 +23,7 @@ import com.turboiptv.app.model.ChannelHealth
 import com.turboiptv.app.model.EpgProgram
 import com.turboiptv.app.model.HealthScanProgress
 import com.turboiptv.app.model.LiveTranslationState
+import com.turboiptv.app.model.MultiViewFitMode
 import com.turboiptv.app.model.MultiViewLayout
 import com.turboiptv.app.model.MultiViewUiState
 import com.turboiptv.app.model.PlayerPlaybackState
@@ -208,7 +209,13 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
   private val discoveryService: IptvDiscoveryService by lazy { IptvDiscoveryService(repository.okHttpClient) }
   val appUpdateManager: AppUpdateManager by lazy { AppUpdateManager(application) { repository.okHttpClient } }
   val playerManager = TurboPlayerManager(application, { repository.okHttpClient }, viewModelScope)
-  val multiViewManager = MultiViewPlayerManager(application) { repository.okHttpClient }
+  val multiViewManager = MultiViewPlayerManager(
+    context = application,
+    okHttpClientProvider = { repository.okHttpClient },
+    scope = viewModelScope,
+    onChannelConfirmedLive = { ch -> markChannelRuntimeOnline(ch) },
+    onSlotsChanged = { layout, slotIds -> persistMultiViewState(layout = layout, slotIds = slotIds) },
+  )
   private val translationCoordinator = LiveTranslationCoordinator(
     context = application,
     okHttpClientProvider = { repository.okHttpClient },
@@ -259,6 +266,9 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
         .distinctUntilChanged()
         .collect { playing ->
           translationCoordinator.onPlaybackActiveChanged(playing)
+          if (playing) {
+            _uiState.value.activeChannel?.let { markChannelRuntimeOnline(it) }
+          }
         }
     }
 
@@ -621,12 +631,11 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
   // MULTI-VIEW SPLIT SCREEN (2 / 3 / 4 SIMULTANEOUS CHANNELS)
   // =========================================================================
 
-  fun openMultiView(layout: MultiViewLayout = MultiViewLayout.SPLIT_3) {
-    if (layout == MultiViewLayout.SINGLE) {
-      exitMultiView()
-      return
-    }
+  fun openMultiView(layout: MultiViewLayout? = null) {
     val state = _uiState.value
+    val targetLayout = (layout ?: state.settings.multiViewLastLayout)
+      .takeIf { it != MultiViewLayout.SINGLE }
+      ?: MultiViewLayout.SPLIT_3
     val catalog = state.filteredChannels.ifEmpty { state.scopedChannels }.ifEmpty { state.channels }
     if (catalog.isEmpty()) {
       _toastMessage.tryEmit("Chưa có kênh nào để chia màn hình")
@@ -640,13 +649,19 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
         isFullscreenDrawerOpen = false,
       )
     }
-    multiViewManager.updateHardwareDecoding(state.settings.hardwareDecoding)
+    val channelById = state.channels.associateBy { it.id }
+    val savedSlots = state.settings.multiViewSavedSlotIds.mapNotNull { channelById[it] }
+    multiViewManager.updatePlaybackPreferences(
+      hardwareDecoding = state.settings.hardwareDecoding,
+      autoReconnect = state.settings.autoReconnect,
+    )
     multiViewManager.enterOrChangeLayout(
-      targetLayout = layout,
+      targetLayout = targetLayout,
       activeChannel = state.activeChannel,
       catalog = catalog,
+      savedSlotChannels = savedSlots,
     )
-    _toastMessage.tryEmit("Đã mở chế độ ${layout.title} • Chạm ô để chọn âm thanh")
+    _toastMessage.tryEmit("Đã mở chế độ ${targetLayout.title} • Chạm ô để chọn âm thanh")
   }
 
   fun setMultiViewLayout(layout: MultiViewLayout) {
@@ -656,16 +671,46 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
     }
     val state = _uiState.value
     val catalog = state.filteredChannels.ifEmpty { state.scopedChannels }.ifEmpty { state.channels }
-    multiViewManager.updateHardwareDecoding(state.settings.hardwareDecoding)
+    val channelById = state.channels.associateBy { it.id }
+    val savedSlots = state.settings.multiViewSavedSlotIds.mapNotNull { channelById[it] }
+    multiViewManager.updatePlaybackPreferences(
+      hardwareDecoding = state.settings.hardwareDecoding,
+      autoReconnect = state.settings.autoReconnect,
+    )
     multiViewManager.enterOrChangeLayout(
       targetLayout = layout,
       activeChannel = state.activeChannel,
       catalog = catalog,
+      savedSlotChannels = savedSlots,
     )
   }
 
   fun selectMultiViewAudioSlot(slotIndex: Int) {
     multiViewManager.selectAudioSlot(slotIndex)
+  }
+
+  fun selectMultiViewAudioSlotByNumber(slotNumber: Int) {
+    val idx = slotNumber - 1
+    val mv = multiViewManager.state.value
+    if (!mv.isActive || idx !in 0 until mv.layout.slotCount) return
+    multiViewManager.selectAudioSlot(idx)
+    multiViewManager.wakeControlsOverlay()
+    val chName = mv.slots.getOrNull(idx)?.channel?.name
+    if (!chName.isNullOrBlank()) {
+      _toastMessage.tryEmit("Âm thanh Ô #$slotNumber: $chName")
+    }
+  }
+
+  fun toggleMultiViewMuteAll() {
+    val muted = multiViewManager.toggleMuteAll()
+    multiViewManager.wakeControlsOverlay()
+    _toastMessage.tryEmit(if (muted) "Đã tắt tiếng toàn bộ màn hình" else "Đã bật lại âm thanh")
+  }
+
+  fun cycleMultiViewFitMode() {
+    val next = _uiState.value.settings.multiViewFitMode.next()
+    persistMultiViewState(fitMode = next)
+    _toastMessage.tryEmit("Khung hình Multi-View: ${next.label}")
   }
 
   fun openMultiViewChannelPicker(slotIndex: Int) {
@@ -680,8 +725,16 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
     multiViewManager.setSlotChannel(slotIndex, channel)
   }
 
-  fun swapMultiViewSlotWithMain(slotIndex: Int) {
-    multiViewManager.swapSlots(0, slotIndex)
+  fun handleMultiViewSwapAction(slotIndex: Int) {
+    multiViewManager.handleSwapAction(slotIndex)
+  }
+
+  fun cancelMultiViewSwap() {
+    multiViewManager.cancelSwapSelection()
+  }
+
+  fun wakeMultiViewControls() {
+    multiViewManager.wakeControlsOverlay()
   }
 
   fun retryMultiViewSlot(slotIndex: Int) {
@@ -704,6 +757,42 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
     multiViewManager.exitMultiView()
     if (ch != null) {
       selectChannel(ch)
+    }
+  }
+
+  private fun persistMultiViewState(
+    layout: MultiViewLayout? = null,
+    fitMode: MultiViewFitMode? = null,
+    slotIds: List<String>? = null,
+  ) {
+    val current = _uiState.value.settings
+    val updated = current.copy(
+      multiViewLastLayout = layout?.takeIf { it != MultiViewLayout.SINGLE } ?: current.multiViewLastLayout,
+      multiViewFitMode = fitMode ?: current.multiViewFitMode,
+      multiViewSavedSlotIds = slotIds?.takeIf { it.isNotEmpty() } ?: current.multiViewSavedSlotIds,
+    )
+    if (updated == current) return
+    _uiState.update { it.copy(settings = updated) }
+    viewModelScope.launch { repository.saveSettings(updated) }
+  }
+
+  private fun markChannelRuntimeOnline(channel: Channel) {
+    val curChannels = _uiState.value.channels
+    val needsUpdate = curChannels.any {
+      (it.id == channel.id || it.streamUrl == channel.streamUrl) &&
+        it.healthStatus != ChannelHealth.ONLINE
+    }
+    if (!needsUpdate) return
+    _uiState.update { state ->
+      state.copy(
+        channels = state.channels.map { ch ->
+          if (ch.id == channel.id || ch.streamUrl == channel.streamUrl) {
+            ch.copy(healthStatus = ChannelHealth.ONLINE)
+          } else {
+            ch
+          }
+        },
+      )
     }
   }
 
@@ -796,6 +885,9 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(sleepTimerRemainingSec = remaining) }
       }
       if (isActive) {
+        if (multiViewManager.state.value.isActive) {
+          multiViewManager.exitMultiView()
+        }
         playerManager.stopPlayback()
         _uiState.update { it.copy(sleepTimerRemainingSec = 0L, isFullscreen = false) }
         _toastMessage.tryEmit("Đã hết giờ hẹn • Tự động dừng phát")
@@ -1638,6 +1730,10 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
     val updated = transform(_uiState.value.settings)
     _uiState.update { it.copy(settings = updated) }
     playerManager.applySettings(updated)
+    multiViewManager.updatePlaybackPreferences(
+      hardwareDecoding = updated.hardwareDecoding,
+      autoReconnect = updated.autoReconnect,
+    )
     viewModelScope.launch { repository.saveSettings(updated) }
   }
 

@@ -1,6 +1,7 @@
 package com.turboiptv.app.player
 
 import com.turboiptv.app.model.Channel
+import com.turboiptv.app.model.MultiViewFitMode
 import com.turboiptv.app.model.MultiViewLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -45,5 +46,37 @@ class MultiViewPlayerManagerTest {
     assertEquals("ch2", result[2]?.id)
     assertEquals("ch3", result[3]?.id)
     assertEquals(4, result.mapNotNull { it?.streamUrl }.distinct().size)
+  }
+
+  @Test
+  fun resolveSlotChannels_restoresSavedComboWhileKeepingActiveChannelInSlot0() {
+    val savedCombo = listOf(sampleCatalog[3], sampleCatalog[2], sampleCatalog[0])
+    val result = MultiViewPlayerManager.resolveSlotChannels(
+      targetLayout = MultiViewLayout.SPLIT_3,
+      currentSlots = List(4) { null },
+      activeChannel = sampleCatalog[1],
+      catalog = sampleCatalog,
+      savedSlotChannels = savedCombo,
+    )
+    // Slot 0 keeps activeChannel (ch2), slots 1 & 2 restore saved combo (ch4, ch3) before touching catalog!
+    assertEquals("ch2", result[0]?.id)
+    assertEquals("ch4", result[1]?.id)
+    assertEquals("ch3", result[2]?.id)
+    assertNull(result[3])
+  }
+
+  @Test
+  fun reconnectDelayMsForAttempt_follows3s6s12sSchedule() {
+    assertEquals(3000L, MultiViewPlayerManager.reconnectDelayMsForAttempt(1))
+    assertEquals(6000L, MultiViewPlayerManager.reconnectDelayMsForAttempt(2))
+    assertEquals(12000L, MultiViewPlayerManager.reconnectDelayMsForAttempt(3))
+    assertEquals(12000L, MultiViewPlayerManager.reconnectDelayMsForAttempt(99))
+  }
+
+  @Test
+  fun multiViewFitMode_cyclesFillZoomFit() {
+    assertEquals(MultiViewFitMode.ZOOM, MultiViewFitMode.FILL.next())
+    assertEquals(MultiViewFitMode.FIT, MultiViewFitMode.ZOOM.next())
+    assertEquals(MultiViewFitMode.FILL, MultiViewFitMode.FIT.next())
   }
 }

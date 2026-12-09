@@ -26,48 +26,86 @@ import com.turboiptv.app.model.Channel
 import com.turboiptv.app.model.MultiViewLayout
 import com.turboiptv.app.model.MultiViewSlotState
 import com.turboiptv.app.model.MultiViewUiState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.Locale
 
 /**
  * Manages up to 4 concurrent ExoPlayer instances for 2 / 3 / 4 split-screen Multi-View.
  *
- * Key optimizations for smooth simultaneous playback on phones & Android TV Boxes:
+ * Key optimizations for smooth simultaneous playback on phones & Android TV Boxes (including 2 GB RAM boxes):
  * - Only the active audio slot outputs volume (1.0f); all other slots run muted (0.0f) without stealing audio focus.
- * - Adaptive ABR resolution cap per slot (720p on primary / 2-3 screen, 540p on 4-screen) prevents hardware codec exhaustion & OOM.
- * - Automatic per-slot SW decoder fallback when hardware codec slots run out on mid-range devices.
+ * - Supports instant Mute All toggle without dropping streams.
+ * - Lean buffer byte cap (6 MB/slot in 3-4 screen mode) + staggered launch (160ms) prevents TV Box OOM & CPU spikes.
+ * - Adaptive ABR resolution cap per slot (720p on primary / 2-3 screen, 540p on secondary & 4-screen).
+ * - Automatic per-slot SW decoder fallback when hardware codec slots run out on mid-range phones & TV Boxes.
+ * - Automatic per-slot silent Auto-Reconnect (3s -> 6s -> 12s) on transient network/HTTP/live-window drops.
  * - Automatic HLS <-> Progressive fallback for extensionless redirecting IPTV URLs (TV360, CCTV5, proxies...).
  */
 @OptIn(UnstableApi::class)
 class MultiViewPlayerManager(
   private val context: Context,
   private val okHttpClientProvider: () -> OkHttpClient,
+  private val scope: CoroutineScope,
+  private val onChannelConfirmedLive: (Channel) -> Unit = {},
+  private val onSlotsChanged: (MultiViewLayout, List<String>) -> Unit = { _, _ -> },
 ) {
   companion object {
     const val MAX_SLOTS = 4
+    const val MAX_RECONNECT_ATTEMPTS = 3
+    private val RECONNECT_DELAYS_MS = longArrayOf(3000L, 6000L, 12000L)
+    private const val STAGGER_LAUNCH_STEP_MS = 160L
+
+    fun reconnectDelayMsForAttempt(attempt: Int): Long {
+      if (attempt <= 0) return RECONNECT_DELAYS_MS[0]
+      return RECONNECT_DELAYS_MS[(attempt - 1).coerceIn(0, RECONNECT_DELAYS_MS.lastIndex)]
+    }
 
     /**
-     * Builds initial slot assignments when switching to [targetLayout], keeping existing slot channels
-     * and auto-filling any empty slots with distinct channels from [catalog].
+     * Builds initial slot assignments when switching to [targetLayout], preserving currently open slots,
+     * restoring saved Multi-View combo slots when entering fresh, and auto-filling any empty slots
+     * with distinct channels from [catalog].
      */
     fun resolveSlotChannels(
       targetLayout: MultiViewLayout,
       currentSlots: List<Channel?>,
       activeChannel: Channel?,
       catalog: List<Channel>,
+      savedSlotChannels: List<Channel?> = emptyList(),
     ): List<Channel?> {
       val needed = targetLayout.slotCount.coerceIn(0, MAX_SLOTS)
       val out = MutableList<Channel?>(MAX_SLOTS) { idx -> currentSlots.getOrNull(idx) }
       if (needed <= 0) return out
 
-      if (out[0] == null && activeChannel != null) {
-        out[0] = activeChannel
+      if (out[0] == null) {
+        out[0] = activeChannel ?: savedSlotChannels.firstOrNull { it != null }
       }
       val usedUrls = out.take(needed).mapNotNull { it?.streamUrl }.toMutableSet()
+
+      // First try filling empty slots from the user's saved Multi-View combo
+      val savedPool = savedSlotChannels.filterNotNull().distinctBy { it.streamUrl }
+      var savedCursor = 0
+      for (slotIdx in 0 until needed) {
+        if (out[slotIdx] != null) continue
+        while (savedCursor < savedPool.size && savedPool[savedCursor].streamUrl in usedUrls) {
+          savedCursor++
+        }
+        if (savedCursor < savedPool.size) {
+          val picked = savedPool[savedCursor]
+          out[slotIdx] = picked
+          usedUrls.add(picked.streamUrl)
+          savedCursor++
+        }
+      }
+
+      // Fill any remaining empty slots from the active catalog
       val uniqueCatalog = catalog.distinctBy { it.streamUrl }
       var cursor = 0
       for (slotIdx in 0 until needed) {
@@ -97,6 +135,9 @@ class MultiViewPlayerManager(
   private val formatOverrides = Array(MAX_SLOTS) { FormatOverride.AUTO }
   private val triedFormatFallback = BooleanArray(MAX_SLOTS)
   private val slotListeners = arrayOfNulls<Player.Listener>(MAX_SLOTS)
+  private val reconnectJobs = arrayOfNulls<Job>(MAX_SLOTS)
+  private val slotLaunchJobs = arrayOfNulls<Job>(MAX_SLOTS)
+  private val reconnectAttempts = IntArray(MAX_SLOTS)
 
   private val _state = MutableStateFlow(MultiViewUiState())
   val state: StateFlow<MultiViewUiState> = _state.asStateFlow()
@@ -105,16 +146,22 @@ class MultiViewPlayerManager(
   val playerListFlow: StateFlow<List<ExoPlayer?>> = _playerListFlow.asStateFlow()
 
   private var hardwareDecodingPreferred: Boolean = true
+  private var autoReconnectEnabled: Boolean = true
   private var pausedByLifecycle: Boolean = false
 
-  fun updateHardwareDecoding(enabled: Boolean) {
-    hardwareDecodingPreferred = enabled
+  fun updatePlaybackPreferences(
+    hardwareDecoding: Boolean,
+    autoReconnect: Boolean,
+  ) {
+    hardwareDecodingPreferred = hardwareDecoding
+    autoReconnectEnabled = autoReconnect
   }
 
   fun enterOrChangeLayout(
     targetLayout: MultiViewLayout,
     activeChannel: Channel?,
     catalog: List<Channel>,
+    savedSlotChannels: List<Channel?> = emptyList(),
   ) {
     if (targetLayout == MultiViewLayout.SINGLE) {
       exitMultiView()
@@ -122,18 +169,24 @@ class MultiViewPlayerManager(
     }
 
     pausedByLifecycle = false
-    val currentChannels = _state.value.slots.map { it.channel }
+    val wasAlreadyActive = _state.value.isActive
+    val currentChannels = if (wasAlreadyActive) {
+      _state.value.slots.map { it.channel }
+    } else {
+      List(MAX_SLOTS) { null }
+    }
     val resolvedChannels = resolveSlotChannels(
       targetLayout = targetLayout,
       currentSlots = currentChannels,
       activeChannel = activeChannel,
       catalog = catalog,
+      savedSlotChannels = savedSlotChannels,
     )
     val clampedAudioIdx = _state.value.activeAudioSlotIndex.coerceIn(0, targetLayout.slotCount - 1)
 
     // Release players beyond the requested slot count
     for (idx in targetLayout.slotCount until MAX_SLOTS) {
-      releaseSlotPlayer(idx)
+      releaseSlotPlayer(idx, resetFlags = true)
     }
 
     _state.update { cur ->
@@ -141,10 +194,23 @@ class MultiViewPlayerManager(
         layout = targetLayout,
         activeAudioSlotIndex = clampedAudioIdx,
         pickingForSlotIndex = cur.pickingForSlotIndex?.takeIf { it < targetLayout.slotCount },
+        swapSourceSlotIndex = null,
         slots = List(MAX_SLOTS) { idx ->
           val existing = cur.slots[idx]
           if (idx < targetLayout.slotCount) {
-            existing.copy(channel = resolvedChannels[idx])
+            val targetCh = resolvedChannels[idx]
+            val sameAsBefore = wasAlreadyActive &&
+              existing.channel?.id == targetCh?.id &&
+              existing.channel?.streamUrl == targetCh?.streamUrl
+            if (sameAsBefore) {
+              existing.copy(channel = targetCh)
+            } else {
+              MultiViewSlotState(
+                index = idx,
+                channel = targetCh,
+                isBuffering = targetCh != null,
+              )
+            }
           } else {
             MultiViewSlotState(index = idx, channel = existing.channel)
           }
@@ -152,15 +218,32 @@ class MultiViewPlayerManager(
       )
     }
 
-    // Start or refresh each active slot
+    // Start or refresh each active slot with subtle stagger on new slots for TV Box CPU/TLS stability
+    var freshLaunchIndex = 0
     for (idx in 0 until targetLayout.slotCount) {
       val targetCh = resolvedChannels[idx]
       val prevCh = currentChannels[idx]
       val existingPlayer = players[idx]
       if (targetCh == null) {
-        releaseSlotPlayer(idx)
+        releaseSlotPlayer(idx, resetFlags = true)
       } else if (existingPlayer == null || prevCh?.id != targetCh.id || prevCh.streamUrl != targetCh.streamUrl) {
-        playChannelInSlot(idx, targetCh)
+        cancelSlotJobs(idx)
+        val delayMs = freshLaunchIndex * STAGGER_LAUNCH_STEP_MS
+        freshLaunchIndex++
+        if (delayMs == 0L) {
+          playChannelInSlot(idx, targetCh)
+        } else {
+          slotLaunchJobs[idx] = scope.launch {
+            delay(delayMs)
+            val stateNow = _state.value
+            val stillTarget = stateNow.isActive &&
+              idx < stateNow.layout.slotCount &&
+              stateNow.slots.getOrNull(idx)?.channel?.id == targetCh.id
+            if (stillTarget && !pausedByLifecycle) {
+              playChannelInSlot(idx, targetCh)
+            }
+          }
+        }
       } else {
         applySlotAbrCap(idx, targetLayout)
         if (!existingPlayer.isPlaying && existingPlayer.playbackState != Player.STATE_BUFFERING) {
@@ -170,16 +253,26 @@ class MultiViewPlayerManager(
     }
     applyAudioVolumes()
     publishPlayerList()
+    notifySlotsPersisted()
   }
 
   fun setSlotChannel(slotIndex: Int, channel: Channel) {
     if (slotIndex !in 0 until MAX_SLOTS) return
+    cancelSlotJobs(slotIndex)
+    reconnectAttempts[slotIndex] = 0
     _state.update { cur ->
       cur.copy(
         pickingForSlotIndex = null,
+        swapSourceSlotIndex = null,
         slots = cur.slots.mapIndexed { idx, s ->
           if (idx == slotIndex) {
-            s.copy(channel = channel, errorMessage = null, isBuffering = true)
+            s.copy(
+              channel = channel,
+              errorMessage = null,
+              reconnectAttempt = 0,
+              isBuffering = true,
+              isPlaying = false,
+            )
           } else {
             s
           }
@@ -188,13 +281,76 @@ class MultiViewPlayerManager(
     }
     playChannelInSlot(slotIndex, channel)
     applyAudioVolumes()
+    notifySlotsPersisted()
   }
 
   fun selectAudioSlot(slotIndex: Int) {
     val count = _state.value.layout.slotCount
     if (slotIndex !in 0 until count) return
-    _state.update { it.copy(activeAudioSlotIndex = slotIndex) }
+    _state.update {
+      it.copy(
+        activeAudioSlotIndex = slotIndex,
+        isAllMuted = false,
+      )
+    }
     applyAudioVolumes()
+  }
+
+  fun toggleMuteAll(): Boolean {
+    val nextMuted = !_state.value.isAllMuted
+    _state.update { it.copy(isAllMuted = nextMuted) }
+    applyAudioVolumes()
+    return nextMuted
+  }
+
+  fun wakeControlsOverlay() {
+    _state.update { it.copy(controlsWakeTick = it.controlsWakeTick + 1) }
+  }
+
+  /**
+   * Unified Swap UX across 2 MH, 3 MH, and 4 MH:
+   * - 2 MH: immediately swaps Slot 1 <-> Slot 2 in 1 tap.
+   * - 3 MH: tapping Swap on Slot 2/3 immediately promotes it to Main (Slot 1) in 1 tap;
+   *   tapping Swap on Slot 1 enters 2-tap swap mode.
+   * - 4 MH: 2-tap swap between any pair of slots without re-buffering!
+   */
+  fun handleSwapAction(slotIndex: Int) {
+    val cur = _state.value
+    val count = cur.layout.slotCount
+    if (slotIndex !in 0 until count) return
+
+    when (cur.layout) {
+      MultiViewLayout.SPLIT_2 -> {
+        swapSlots(0, 1)
+      }
+      MultiViewLayout.SPLIT_3 -> {
+        val pending = cur.swapSourceSlotIndex
+        if (pending == null && slotIndex != 0) {
+          swapSlots(0, slotIndex)
+        } else if (pending == null) {
+          _state.update { it.copy(swapSourceSlotIndex = slotIndex) }
+        } else if (pending == slotIndex) {
+          _state.update { it.copy(swapSourceSlotIndex = null) }
+        } else {
+          swapSlots(pending, slotIndex)
+        }
+      }
+      MultiViewLayout.SPLIT_4 -> {
+        val pending = cur.swapSourceSlotIndex
+        when {
+          pending == null -> _state.update { it.copy(swapSourceSlotIndex = slotIndex) }
+          pending == slotIndex -> _state.update { it.copy(swapSourceSlotIndex = null) }
+          else -> swapSlots(pending, slotIndex)
+        }
+      }
+      MultiViewLayout.SINGLE -> Unit
+    }
+  }
+
+  fun cancelSwapSelection() {
+    if (_state.value.swapSourceSlotIndex != null) {
+      _state.update { it.copy(swapSourceSlotIndex = null) }
+    }
   }
 
   fun swapSlots(slotA: Int, slotB: Int) {
@@ -204,7 +360,11 @@ class MultiViewPlayerManager(
     val chB = _state.value.slots[slotB].channel
     if (chA == null && chB == null) return
 
-    // Swap players & state cleanly in-place WITHOUT tearing down decoders or re-buffering!
+    // Cancel any pending reconnect timers before index swap (re-triggered cleanly if still needed)
+    cancelSlotJobs(slotA)
+    cancelSlotJobs(slotB)
+
+    // Swap players & codec/format state cleanly in-place WITHOUT tearing down decoders or re-buffering!
     val tmpPlayer = players[slotA]
     players[slotA] = players[slotB]
     players[slotB] = tmpPlayer
@@ -225,7 +385,10 @@ class MultiViewPlayerManager(
     triedFormatFallback[slotA] = triedFormatFallback[slotB]
     triedFormatFallback[slotB] = tmpTried
 
-    // Re-attach slot listeners so callbacks point to the swapped slot indices
+    val tmpReconnect = reconnectAttempts[slotA]
+    reconnectAttempts[slotA] = reconnectAttempts[slotB]
+    reconnectAttempts[slotB] = tmpReconnect
+
     rebindListener(slotA)
     rebindListener(slotB)
 
@@ -242,6 +405,7 @@ class MultiViewPlayerManager(
       }
       cur.copy(
         activeAudioSlotIndex = nextAudio,
+        swapSourceSlotIndex = null,
         slots = newSlots,
       )
     }
@@ -251,16 +415,19 @@ class MultiViewPlayerManager(
     applySlotAbrCap(slotB, layout)
     applyAudioVolumes()
     publishPlayerList()
+    notifySlotsPersisted()
   }
 
   fun retrySlot(slotIndex: Int) {
     val ch = _state.value.slots.getOrNull(slotIndex)?.channel ?: return
-    playChannelInSlot(slotIndex, ch)
+    cancelSlotJobs(slotIndex)
+    reconnectAttempts[slotIndex] = 0
+    playChannelInSlot(slotIndex, ch, preserveFormatOverride = false, resetReconnectCounter = true)
   }
 
   fun openChannelPicker(slotIndex: Int) {
     if (slotIndex !in 0 until _state.value.layout.slotCount) return
-    _state.update { it.copy(pickingForSlotIndex = slotIndex) }
+    _state.update { it.copy(pickingForSlotIndex = slotIndex, swapSourceSlotIndex = null) }
   }
 
   fun closeChannelPicker() {
@@ -277,6 +444,7 @@ class MultiViewPlayerManager(
     if (!_state.value.isActive) return
     pausedByLifecycle = true
     for (i in 0 until MAX_SLOTS) {
+      cancelSlotJobs(i)
       players[i]?.playWhenReady = false
     }
   }
@@ -286,7 +454,13 @@ class MultiViewPlayerManager(
     pausedByLifecycle = false
     val count = _state.value.layout.slotCount
     for (i in 0 until count) {
-      players[i]?.playWhenReady = true
+      val existingPlayer = players[i]
+      val ch = _state.value.slots.getOrNull(i)?.channel
+      if (existingPlayer != null) {
+        existingPlayer.playWhenReady = true
+      } else if (ch != null) {
+        playChannelInSlot(i, ch)
+      }
     }
     applyAudioVolumes()
   }
@@ -294,12 +468,14 @@ class MultiViewPlayerManager(
   fun exitMultiView() {
     pausedByLifecycle = false
     for (i in 0 until MAX_SLOTS) {
-      releaseSlotPlayer(i)
+      releaseSlotPlayer(i, resetFlags = true)
     }
     _state.update { cur ->
       cur.copy(
         layout = MultiViewLayout.SINGLE,
+        isAllMuted = false,
         pickingForSlotIndex = null,
+        swapSourceSlotIndex = null,
         slots = List(MAX_SLOTS) { idx ->
           MultiViewSlotState(index = idx, channel = cur.slots[idx].channel)
         },
@@ -316,7 +492,11 @@ class MultiViewPlayerManager(
     slotIndex: Int,
     channel: Channel,
     preserveFormatOverride: Boolean = false,
+    resetReconnectCounter: Boolean = true,
   ) {
+    if (resetReconnectCounter) {
+      reconnectAttempts[slotIndex] = 0
+    }
     if (!preserveFormatOverride) {
       triedFormatFallback[slotIndex] = false
       formatOverrides[slotIndex] = if (shouldPreferHlsForUrl(channel.streamUrl)) {
@@ -334,6 +514,7 @@ class MultiViewPlayerManager(
         channel = channel,
         isBuffering = true,
         errorMessage = null,
+        reconnectAttempt = if (resetReconnectCounter) 0 else it.reconnectAttempt,
       )
     }
 
@@ -348,14 +529,20 @@ class MultiViewPlayerManager(
   private fun buildSlotPlayer(slotIndex: Int): ExoPlayer {
     releaseSlotPlayer(slotIndex, resetFlags = false)
 
-    // Keep buffers lean so 3-4 concurrent HD streams stay responsive and memory-safe
+    // Lean buffer duration & byte ceiling keeps 3-4 simultaneous HD streams safe on 2 GB RAM Android TV Boxes
+    val targetBytes = if (_state.value.layout.slotCount >= 3) {
+      6 * 1024 * 1024
+    } else {
+      C.DEFAULT_BUFFER_SEGMENT_SIZE * 160
+    }
     val loadControl = DefaultLoadControl.Builder()
       .setBufferDurationsMs(
         /* minBufferMs = */ 2500,
-        /* maxBufferMs = */ 9000,
+        /* maxBufferMs = */ 8000,
         /* bufferForPlaybackMs = */ 800,
         /* bufferForPlaybackAfterRebufferMs = */ 1500,
       )
+      .setTargetBufferBytes(targetBytes)
       .setPrioritizeTimeOverSizeThresholds(true)
       .build()
 
@@ -417,9 +604,18 @@ class MultiViewPlayerManager(
     slotListeners[slotIndex]?.let { player.removeListener(it) }
     val listener = object : Player.Listener {
       override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (isPlaying) {
+          reconnectJobs[slotIndex]?.cancel()
+          reconnectJobs[slotIndex] = null
+          reconnectAttempts[slotIndex] = 0
+          _state.value.slots.getOrNull(slotIndex)?.channel?.let { ch ->
+            onChannelConfirmedLive(ch)
+          }
+        }
         updateSlotState(slotIndex) {
           it.copy(
             isPlaying = isPlaying,
+            reconnectAttempt = if (isPlaying) 0 else it.reconnectAttempt,
             errorMessage = if (isPlaying) null else it.errorMessage,
           )
         }
@@ -428,7 +624,7 @@ class MultiViewPlayerManager(
       override fun onPlaybackStateChanged(playbackState: Int) {
         updateSlotState(slotIndex) {
           it.copy(
-            isBuffering = playbackState == Player.STATE_BUFFERING,
+            isBuffering = playbackState == Player.STATE_BUFFERING || it.reconnectAttempt > 0,
             isPlaying = player.isPlaying,
           )
         }
@@ -449,7 +645,12 @@ class MultiViewPlayerManager(
         if (isDecoderFailure(error) && !forceSwDecoder[slotIndex]) {
           forceSwDecoder[slotIndex] = true
           buildSlotPlayer(slotIndex)
-          playChannelInSlot(slotIndex, ch, preserveFormatOverride = true)
+          playChannelInSlot(
+            slotIndex = slotIndex,
+            channel = ch,
+            preserveFormatOverride = true,
+            resetReconnectCounter = false,
+          )
           return
         }
 
@@ -461,15 +662,61 @@ class MultiViewPlayerManager(
           if (containerUnsupported && formatOverrides[slotIndex] != FormatOverride.FORCE_HLS) {
             triedFormatFallback[slotIndex] = true
             formatOverrides[slotIndex] = FormatOverride.FORCE_HLS
-            playChannelInSlot(slotIndex, ch, preserveFormatOverride = true)
+            playChannelInSlot(
+              slotIndex = slotIndex,
+              channel = ch,
+              preserveFormatOverride = true,
+              resetReconnectCounter = false,
+            )
             return
           }
           if (manifestMalformed && formatOverrides[slotIndex] == FormatOverride.FORCE_HLS) {
             triedFormatFallback[slotIndex] = true
             formatOverrides[slotIndex] = FormatOverride.FORCE_PROGRESSIVE
-            playChannelInSlot(slotIndex, ch, preserveFormatOverride = true)
+            playChannelInSlot(
+              slotIndex = slotIndex,
+              channel = ch,
+              preserveFormatOverride = true,
+              resetReconnectCounter = false,
+            )
             return
           }
+        }
+
+        // 3. Per-slot silent Auto-Reconnect (3s -> 6s -> 12s) for transient network/HTTP/live-window drops
+        if (
+          autoReconnectEnabled &&
+          !pausedByLifecycle &&
+          isTransientReconnectableError(error) &&
+          reconnectAttempts[slotIndex] < MAX_RECONNECT_ATTEMPTS
+        ) {
+          val attempt = ++reconnectAttempts[slotIndex]
+          val delayMs = reconnectDelayMsForAttempt(attempt)
+          reconnectJobs[slotIndex]?.cancel()
+          updateSlotState(slotIndex) {
+            it.copy(
+              isPlaying = false,
+              isBuffering = true,
+              reconnectAttempt = attempt,
+              errorMessage = null,
+            )
+          }
+          reconnectJobs[slotIndex] = scope.launch {
+            delay(delayMs)
+            val cur = _state.value
+            val stillSameChannel = cur.isActive &&
+              slotIndex < cur.layout.slotCount &&
+              cur.slots.getOrNull(slotIndex)?.channel?.id == ch.id
+            if (stillSameChannel && !pausedByLifecycle) {
+              playChannelInSlot(
+                slotIndex = slotIndex,
+                channel = ch,
+                preserveFormatOverride = false,
+                resetReconnectCounter = false,
+              )
+            }
+          }
+          return
         }
 
         val friendly = when {
@@ -485,6 +732,7 @@ class MultiViewPlayerManager(
           it.copy(
             isPlaying = false,
             isBuffering = false,
+            reconnectAttempt = 0,
             errorMessage = friendly,
           )
         }
@@ -509,9 +757,24 @@ class MultiViewPlayerManager(
   }
 
   private fun applyAudioVolumes() {
-    val activeAudio = _state.value.activeAudioSlotIndex
+    val cur = _state.value
+    val activeAudio = cur.activeAudioSlotIndex
+    val allMuted = cur.isAllMuted
     for (i in 0 until MAX_SLOTS) {
-      players[i]?.volume = if (i == activeAudio) 1f else 0f
+      players[i]?.volume = if (!allMuted && i == activeAudio) 1f else 0f
+    }
+  }
+
+  private fun isTransientReconnectableError(error: PlaybackException): Boolean {
+    return when (error.errorCode) {
+      PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+      PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+      PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+      PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+      PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+      PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW,
+      PlaybackException.ERROR_CODE_TIMEOUT -> true
+      else -> error.errorCode in 2000..2999
     }
   }
 
@@ -537,7 +800,17 @@ class MultiViewPlayerManager(
     return false
   }
 
+  private fun cancelSlotJobs(slotIndex: Int) {
+    reconnectJobs[slotIndex]?.cancel()
+    reconnectJobs[slotIndex] = null
+    slotLaunchJobs[slotIndex]?.cancel()
+    slotLaunchJobs[slotIndex] = null
+  }
+
   private fun releaseSlotPlayer(slotIndex: Int, resetFlags: Boolean = true) {
+    if (resetFlags) {
+      cancelSlotJobs(slotIndex)
+    }
     val p = players[slotIndex]
     if (p != null) {
       slotListeners[slotIndex]?.let { p.removeListener(it) }
@@ -551,7 +824,15 @@ class MultiViewPlayerManager(
       forceSwDecoder[slotIndex] = false
       triedFormatFallback[slotIndex] = false
       formatOverrides[slotIndex] = FormatOverride.AUTO
+      reconnectAttempts[slotIndex] = 0
     }
+  }
+
+  private fun notifySlotsPersisted() {
+    val cur = _state.value
+    if (!cur.isActive) return
+    val ids = cur.slots.mapNotNull { it.channel?.id }
+    onSlotsChanged(cur.layout, ids)
   }
 
   private fun publishPlayerList() {

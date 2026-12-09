@@ -35,7 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,10 +48,12 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -67,8 +69,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -92,6 +98,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.turboiptv.app.R
 import com.turboiptv.app.model.Channel
+import com.turboiptv.app.model.ChannelHealth
+import com.turboiptv.app.model.MultiViewFitMode
 import com.turboiptv.app.model.MultiViewLayout
 import com.turboiptv.app.model.MultiViewSlotState
 import com.turboiptv.app.model.MultiViewUiState
@@ -107,23 +115,20 @@ import com.turboiptv.app.ui.theme.TurboTextPrimary
 import com.turboiptv.app.ui.theme.TurboTextSecondary
 import kotlinx.coroutines.delay
 
-@OptIn(UnstableApi::class)
-private enum class MultiViewResizeMode(
-  val label: String,
-  val shortLabel: String,
-  val media3Mode: Int,
-) {
-  FILL("Tràn khung", "Tràn", AspectRatioFrameLayout.RESIZE_MODE_FILL),
-  ZOOM("Phóng lấp", "Phóng", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
-  FIT("Chuẩn 16:9", "16:9", AspectRatioFrameLayout.RESIZE_MODE_FIT);
+private const val PICKER_CATEGORY_LIVE = "__PICKER_LIVE__"
+private val LiveGreen = Color(0xFF22C55E)
+private val SwapGold = Color(0xFFF59E0B)
+private val MuteAlertRed = Color(0xFFEF4444)
+private val FavPink = Color(0xFFFB7185)
 
-  fun next(): MultiViewResizeMode = when (this) {
-    FILL -> ZOOM
-    ZOOM -> FIT
-    FIT -> FILL
-  }
+@OptIn(UnstableApi::class)
+private fun MultiViewFitMode.toMedia3ResizeMode(): Int = when (this) {
+  MultiViewFitMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+  MultiViewFitMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+  MultiViewFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
 }
 
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
 @OptIn(UnstableApi::class)
 @Composable
 fun MultiViewScreen(
@@ -131,34 +136,60 @@ fun MultiViewScreen(
   players: List<ExoPlayer?>,
   allChannels: List<Channel>,
   categories: List<String>,
+  fitMode: MultiViewFitMode,
+  isTvOrBox: Boolean,
   onSelectLayout: (MultiViewLayout) -> Unit,
   onSelectAudioSlot: (Int) -> Unit,
+  onToggleMuteAll: () -> Unit,
+  onCycleFitMode: () -> Unit,
   onOpenChannelPicker: (Int) -> Unit,
   onCloseChannelPicker: () -> Unit,
   onPickChannelForSlot: (slotIndex: Int, channel: Channel) -> Unit,
-  onSwapWithMain: (Int) -> Unit,
+  onSwapSlotAction: (Int) -> Unit,
+  onCancelSwap: () -> Unit,
   onPromoteSlotToFullscreen: (Int) -> Unit,
   onRetrySlot: (Int) -> Unit,
   onExitMultiView: () -> Unit,
 ) {
   val configuration = LocalConfiguration.current
   val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+  val media3ResizeMode = fitMode.toMedia3ResizeMode()
 
-  // Default to FILL ("Tràn khung") so all 2/3/4 tiles fill 100% edge-to-edge with zero black bars & zero cropped scoreboards
-  var resizeMode by remember { mutableStateOf(MultiViewResizeMode.FILL) }
   var showTileLabels by remember { mutableStateOf(true) }
   var showControlsOverlay by remember { mutableStateOf(true) }
   var interactionTick by remember { mutableIntStateOf(0) }
 
-  // In Landscape, auto-hide floating top bar & tile action icons after 4.2s for 100% pure full-screen viewing
-  LaunchedEffect(isLandscape, showControlsOverlay, interactionTick, multiViewState.pickingForSlotIndex) {
-    if (isLandscape && showControlsOverlay && multiViewState.pickingForSlotIndex == null) {
-      delay(4200L)
+  // Wake floating controls whenever TV remote keys (MENU / INFO / 1-4 / MUTE / D-pad) trigger controlsWakeTick
+  LaunchedEffect(multiViewState.controlsWakeTick) {
+    if (multiViewState.controlsWakeTick > 0) {
+      showControlsOverlay = true
+      interactionTick++
+    }
+  }
+
+  // In Landscape, auto-hide floating top bar & tile action icons after 4.2s (6.5s on Android TV)
+  // Keep visible while Swap selection or Channel Picker is active
+  LaunchedEffect(
+    isLandscape,
+    showControlsOverlay,
+    interactionTick,
+    multiViewState.pickingForSlotIndex,
+    multiViewState.swapSourceSlotIndex,
+    isTvOrBox,
+  ) {
+    if (
+      isLandscape &&
+      showControlsOverlay &&
+      multiViewState.pickingForSlotIndex == null &&
+      multiViewState.swapSourceSlotIndex == null
+    ) {
+      delay(if (isTvOrBox) 6500L else 4200L)
       showControlsOverlay = false
     }
   }
 
-  val controlsVisible = !isLandscape || showControlsOverlay
+  val controlsVisible = !isLandscape || showControlsOverlay || multiViewState.swapSourceSlotIndex != null
+  val pickerIsOpen = multiViewState.pickingForSlotIndex != null
 
   @Composable
   fun MultiViewTopBar(floating: Boolean) {
@@ -266,9 +297,35 @@ fun MultiViewScreen(
 
       Spacer(Modifier.weight(1f))
 
-      if (isLandscape) {
+      // Swap prompt banner or contextual hint
+      val swapSrc = multiViewState.swapSourceSlotIndex
+      if (swapSrc != null) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xDD3D2806))
+            .border(1.dp, SwapGold, RoundedCornerShape(10.dp))
+            .clickable(onClick = onCancelSwap)
+            .padding(horizontal = 9.dp),
+        ) {
+          Text(
+            text = if (isLandscape) "Chọn ô đổi với Ô #${swapSrc + 1} • Hủy" else "Đổi Ô #${swapSrc + 1} • Hủy",
+            color = Color(0xFFFDE68A),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+          )
+        }
+      } else if (isLandscape) {
         Text(
-          text = "Chạm ô: đổi tiếng • Đúp: phóng to",
+          text = if (isTvOrBox) {
+            "Phím 1-4: đổi tiếng • Mute: tắt tiếng"
+          } else {
+            "Chạm ô: đổi tiếng • Đúp: phóng to"
+          },
           color = Color(0xFFB5C7DA),
           fontSize = 10.5.sp,
           maxLines = 1,
@@ -277,7 +334,64 @@ fun MultiViewScreen(
         )
       }
 
-      // 1-tap Aspect / Fill Ratio Toggle (Tràn khung -> Phóng lấp -> Chuẩn 16:9)
+      // Mute All Quick Toggle Button
+      val muteInt = remember { MutableInteractionSource() }
+      val muteFocused by muteInt.collectIsFocusedAsState()
+      val allMuted = multiViewState.isAllMuted
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+          .height(32.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(
+            when {
+              muteFocused -> TurboCyan
+              allMuted -> Color(0xDD451414)
+              else -> Color(0xCC15202E)
+            },
+          )
+          .border(
+            width = if (muteFocused) 2.dp else 1.dp,
+            color = when {
+              muteFocused -> Color.White
+              allMuted -> MuteAlertRed
+              else -> Color(0xFF2B4058)
+            },
+            shape = RoundedCornerShape(10.dp),
+          )
+          .clickable(interactionSource = muteInt, indication = null) {
+            interactionTick++
+            onToggleMuteAll()
+          }
+          .padding(horizontal = 8.dp),
+      ) {
+        Icon(
+          imageVector = if (allMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+          contentDescription = if (allMuted) "Bật lại âm thanh" else "Tắt tiếng toàn bộ",
+          tint = when {
+            muteFocused -> TurboOnCyan
+            allMuted -> Color(0xFFFCA5A5)
+            else -> TurboCyanBright
+          },
+          modifier = Modifier.size(15.dp),
+        )
+        if (isLandscape) {
+          Text(
+            text = if (allMuted) "Đã tắt tiếng" else "Tắt tiếng",
+            color = when {
+              muteFocused -> TurboOnCyan
+              allMuted -> Color(0xFFFECACA)
+              else -> TurboTextPrimary
+            },
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+          )
+        }
+      }
+
+      // 1-tap Aspect / Fill Ratio Toggle (Tràn khung -> Phóng lấp -> Chuẩn 16:9, persisted!)
       val aspectInt = remember { MutableInteractionSource() }
       val aspectFocused by aspectInt.collectIsFocusedAsState()
       Row(
@@ -293,8 +407,8 @@ fun MultiViewScreen(
             shape = RoundedCornerShape(10.dp),
           )
           .clickable(interactionSource = aspectInt, indication = null) {
-            resizeMode = resizeMode.next()
             interactionTick++
+            onCycleFitMode()
           }
           .padding(horizontal = 8.dp),
       ) {
@@ -305,7 +419,7 @@ fun MultiViewScreen(
           modifier = Modifier.size(15.dp),
         )
         Text(
-          text = if (isLandscape) resizeMode.label else resizeMode.shortLabel,
+          text = if (isLandscape) fitMode.label else fitMode.shortLabel,
           color = if (aspectFocused) TurboOnCyan else TurboTextPrimary,
           fontSize = 11.sp,
           fontWeight = FontWeight.Bold,
@@ -352,24 +466,34 @@ fun MultiViewScreen(
       @Composable
       fun SlotTile(
         slotIdx: Int,
-        canSwapWithMain: Boolean,
+        showSwapButton: Boolean,
+        swapButtonTooltip: String,
         isTopRow: Boolean,
         tileModifier: Modifier,
       ) {
         val slot = multiViewState.slots.getOrElse(slotIdx) { MultiViewSlotState(slotIdx) }
         val isAudioActive = multiViewState.activeAudioSlotIndex == slotIdx
+        val isSwapSource = multiViewState.swapSourceSlotIndex == slotIdx
+        val isSwapPending = multiViewState.swapSourceSlotIndex != null
         MultiViewVideoTile(
           slot = slot,
           player = players.getOrNull(slotIdx),
-          resizeMode = resizeMode.media3Mode,
+          resizeMode = media3ResizeMode,
           isLandscape = isLandscape,
           isTopRow = isTopRow,
           isAudioActive = isAudioActive,
+          isAllMuted = multiViewState.isAllMuted,
+          isSwapSource = isSwapSource,
+          isSwapTargetCandidate = isSwapPending && !isSwapSource,
           showActionButtons = controlsVisible,
           showBottomLabel = showTileLabels,
-          canSwapWithMain = canSwapWithMain,
+          showSwapButton = showSwapButton,
+          swapButtonTooltip = swapButtonTooltip,
           onTapTile = {
-            if (isAudioActive && isLandscape) {
+            if (isSwapPending) {
+              onSwapSlotAction(slotIdx)
+              interactionTick++
+            } else if (isAudioActive && !multiViewState.isAllMuted && isLandscape) {
               // Tapping already-active audio tile toggles floating controls cleanly
               showControlsOverlay = !showControlsOverlay
               if (showControlsOverlay) interactionTick++
@@ -385,9 +509,9 @@ fun MultiViewScreen(
             interactionTick++
             onOpenChannelPicker(slotIdx)
           },
-          onSwapWithMain = {
+          onSwapAction = {
             interactionTick++
-            onSwapWithMain(slotIdx)
+            onSwapSlotAction(slotIdx)
           },
           onPromoteFullscreen = { onPromoteSlotToFullscreen(slotIdx) },
           onRetry = { onRetrySlot(slotIdx) },
@@ -403,16 +527,16 @@ fun MultiViewScreen(
               modifier = Modifier.fillMaxSize(),
               horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
-              SlotTile(0, canSwapWithMain = false, isTopRow = true, tileModifier = Modifier.weight(1f).fillMaxHeight())
-              SlotTile(1, canSwapWithMain = false, isTopRow = true, tileModifier = Modifier.weight(1f).fillMaxHeight())
+              SlotTile(0, showSwapButton = false, swapButtonTooltip = "Đổi vị trí", isTopRow = true, tileModifier = Modifier.weight(1f).fillMaxHeight())
+              SlotTile(1, showSwapButton = true, swapButtonTooltip = "Đổi vị trí trái/phải", isTopRow = true, tileModifier = Modifier.weight(1f).fillMaxHeight())
             }
           } else {
             Column(
               modifier = Modifier.fillMaxSize(),
               verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-              SlotTile(0, canSwapWithMain = false, isTopRow = true, tileModifier = Modifier.fillMaxWidth().weight(1f))
-              SlotTile(1, canSwapWithMain = false, isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(0, showSwapButton = false, swapButtonTooltip = "Đổi vị trí", isTopRow = true, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(1, showSwapButton = true, swapButtonTooltip = "Đổi vị trí trên/dưới", isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
             }
           }
         }
@@ -424,31 +548,30 @@ fun MultiViewScreen(
               modifier = Modifier.fillMaxSize(),
               horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
-              SlotTile(0, canSwapWithMain = false, isTopRow = true, tileModifier = Modifier.weight(0.62f).fillMaxHeight())
+              SlotTile(0, showSwapButton = false, swapButtonTooltip = "Đổi vị trí", isTopRow = true, tileModifier = Modifier.weight(0.62f).fillMaxHeight())
               Column(
                 modifier = Modifier.weight(0.38f).fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(gap),
               ) {
-                SlotTile(1, canSwapWithMain = true, isTopRow = true, tileModifier = Modifier.fillMaxWidth().weight(1f))
-                SlotTile(2, canSwapWithMain = true, isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
+                SlotTile(1, showSwapButton = true, swapButtonTooltip = "Đưa lên màn chính", isTopRow = true, tileModifier = Modifier.fillMaxWidth().weight(1f))
+                SlotTile(2, showSwapButton = true, swapButtonTooltip = "Đưa lên màn chính", isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
               }
             }
           } else {
-            // Portrait Phone: 3 full-width stacked tiles
             Column(
               modifier = Modifier.fillMaxSize(),
               verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-              SlotTile(0, canSwapWithMain = false, isTopRow = true, tileModifier = Modifier.fillMaxWidth().weight(1f))
-              SlotTile(1, canSwapWithMain = true, isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
-              SlotTile(2, canSwapWithMain = true, isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(0, showSwapButton = false, swapButtonTooltip = "Đổi vị trí", isTopRow = true, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(1, showSwapButton = true, swapButtonTooltip = "Đưa lên màn chính", isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(2, showSwapButton = true, swapButtonTooltip = "Đưa lên màn chính", isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
             }
           }
         }
 
         MultiViewLayout.SPLIT_4 -> {
           if (isLandscape) {
-            // True Full-Screen Edge-to-Edge 2x2 Quad Grid on Landscape / Android TV
+            // True Full-Screen Edge-to-Edge 2x2 Quad Grid with Universal 2-Tap Slot Swap
             Column(
               modifier = Modifier.fillMaxSize(),
               verticalArrangement = Arrangement.spacedBy(gap),
@@ -457,27 +580,26 @@ fun MultiViewScreen(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(gap),
               ) {
-                SlotTile(0, canSwapWithMain = false, isTopRow = true, tileModifier = Modifier.weight(1f).fillMaxHeight())
-                SlotTile(1, canSwapWithMain = false, isTopRow = true, tileModifier = Modifier.weight(1f).fillMaxHeight())
+                SlotTile(0, showSwapButton = true, swapButtonTooltip = "Đổi vị trí ô 1", isTopRow = true, tileModifier = Modifier.weight(1f).fillMaxHeight())
+                SlotTile(1, showSwapButton = true, swapButtonTooltip = "Đổi vị trí ô 2", isTopRow = true, tileModifier = Modifier.weight(1f).fillMaxHeight())
               }
               Row(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(gap),
               ) {
-                SlotTile(2, canSwapWithMain = false, isTopRow = false, tileModifier = Modifier.weight(1f).fillMaxHeight())
-                SlotTile(3, canSwapWithMain = false, isTopRow = false, tileModifier = Modifier.weight(1f).fillMaxHeight())
+                SlotTile(2, showSwapButton = true, swapButtonTooltip = "Đổi vị trí ô 3", isTopRow = false, tileModifier = Modifier.weight(1f).fillMaxHeight())
+                SlotTile(3, showSwapButton = true, swapButtonTooltip = "Đổi vị trí ô 4", isTopRow = false, tileModifier = Modifier.weight(1f).fillMaxHeight())
               }
             }
           } else {
-            // Portrait Phone: 4 clean full-width stacked rows
             Column(
               modifier = Modifier.fillMaxSize(),
               verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-              SlotTile(0, canSwapWithMain = false, isTopRow = true, tileModifier = Modifier.fillMaxWidth().weight(1f))
-              SlotTile(1, canSwapWithMain = false, isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
-              SlotTile(2, canSwapWithMain = false, isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
-              SlotTile(3, canSwapWithMain = false, isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(0, showSwapButton = true, swapButtonTooltip = "Đổi vị trí ô 1", isTopRow = true, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(1, showSwapButton = true, swapButtonTooltip = "Đổi vị trí ô 2", isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(2, showSwapButton = true, swapButtonTooltip = "Đổi vị trí ô 3", isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
+              SlotTile(3, showSwapButton = true, swapButtonTooltip = "Đổi vị trí ô 4", isTopRow = false, tileModifier = Modifier.fillMaxWidth().weight(1f))
             }
           }
         }
@@ -488,43 +610,48 @@ fun MultiViewScreen(
   }
 
   Box(modifier = Modifier.fillMaxSize()) {
-    if (isLandscape) {
-      // True 100% Edge-to-Edge Immersive Landscape Multi-View with Floating Auto-Hiding Bar
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(Color.Black),
-      ) {
-        MultiViewGrid(modifier = Modifier.fillMaxSize())
-
-        AnimatedVisibility(
-          visible = controlsVisible,
-          enter = fadeIn() + slideInVertically { -it },
-          exit = fadeOut() + slideOutVertically { -it },
-          modifier = Modifier.align(Alignment.TopCenter),
-        ) {
-          MultiViewTopBar(floating = true)
-        }
-      }
-    } else {
-      // Portrait Mode: Clean docked top bar under status bar + full-width video tiles
-      Column(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(Color.Black)
-          .statusBarsPadding()
-          .navigationBarsPadding(),
-      ) {
-        MultiViewTopBar(floating = false)
-        MultiViewGrid(
+    // Isolate background TV focus while the 5x4 Channel Picker Overlay is open
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .focusProperties { canFocus = !pickerIsOpen },
+    ) {
+      if (isLandscape) {
+        Box(
           modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f),
-        )
+            .fillMaxSize()
+            .background(Color.Black),
+        ) {
+          MultiViewGrid(modifier = Modifier.fillMaxSize())
+
+          AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter),
+          ) {
+            MultiViewTopBar(floating = true)
+          }
+        }
+      } else {
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        ) {
+          MultiViewTopBar(floating = false)
+          MultiViewGrid(
+            modifier = Modifier
+              .fillMaxWidth()
+              .weight(1f),
+          )
+        }
       }
     }
 
-    // Wide 5x4 Channel Picker Overlay (in-window so Landscape immersive bars stay 100% hidden)
+    // Wide 5x4 Channel Picker Overlay (in-window so Landscape immersive bars stay 100% hidden & TV focus stays locked inside)
     val pickSlotIdx = multiViewState.pickingForSlotIndex
     if (pickSlotIdx != null) {
       val activeSlotUrls = remember(multiViewState.slots, multiViewState.layout) {
@@ -552,12 +679,16 @@ private fun MultiViewVideoTile(
   isLandscape: Boolean,
   isTopRow: Boolean,
   isAudioActive: Boolean,
+  isAllMuted: Boolean,
+  isSwapSource: Boolean,
+  isSwapTargetCandidate: Boolean,
   showActionButtons: Boolean,
   showBottomLabel: Boolean,
-  canSwapWithMain: Boolean,
+  showSwapButton: Boolean,
+  swapButtonTooltip: String,
   onTapTile: () -> Unit,
   onChangeChannel: () -> Unit,
-  onSwapWithMain: () -> Unit,
+  onSwapAction: () -> Unit,
   onPromoteFullscreen: () -> Unit,
   onRetry: () -> Unit,
   modifier: Modifier = Modifier,
@@ -577,20 +708,28 @@ private fun MultiViewVideoTile(
       .background(Color(0xFF060A0F))
       .border(
         width = when {
+          isSwapSource -> 2.4.dp
           tileFocused -> 2.dp
-          isAudioActive -> 1.8.dp
+          isAudioActive && !isAllMuted -> 1.8.dp
+          isSwapTargetCandidate -> 1.4.dp
           else -> 0.8.dp
         },
         color = when {
+          isSwapSource -> SwapGold
           tileFocused -> Color.White
-          isAudioActive -> TurboCyanBright
+          isAudioActive && !isAllMuted -> TurboCyanBright
+          isAudioActive && isAllMuted -> MuteAlertRed.copy(alpha = 0.75f)
+          isSwapTargetCandidate -> SwapGold.copy(alpha = 0.45f)
           else -> Color(0xFF1A2634)
         },
         shape = tileShape,
       )
       .focusable(interactionSource = tileInteraction)
       .onKeyEvent { event ->
-        if (event.type == KeyEventType.KeyUp && (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+        if (
+          event.type == KeyEventType.KeyUp &&
+          (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+        ) {
           if (hasChannel) latestOnTapTile.value() else latestOnChangeChannel.value()
           true
         } else {
@@ -636,8 +775,43 @@ private fun MultiViewVideoTile(
         modifier = Modifier.fillMaxSize(),
       )
 
-      // Buffering spinner
-      if (slot.isBuffering && slot.errorMessage == null) {
+      // Silent Auto-Reconnect overlay OR regular buffering spinner
+      if (slot.reconnectAttempt > 0 && slot.errorMessage == null) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier
+            .background(Color(0xCC070D16), RoundedCornerShape(10.dp))
+            .border(1.dp, TurboCyan.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+          CircularProgressIndicator(
+            color = TurboCyanBright,
+            strokeWidth = 2.2.dp,
+            modifier = Modifier.size(22.dp),
+          )
+          Text(
+            text = "Đang nối lại (${slot.reconnectAttempt}/${slot.maxReconnectAttempts})...",
+            color = Color(0xFFD6ECFF),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TileMiniPillButton(
+              icon = Icons.Rounded.Refresh,
+              label = "Thử ngay",
+              highlighted = true,
+              onClick = onRetry,
+            )
+            TileMiniPillButton(
+              icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
+              label = "Đổi kênh",
+              highlighted = false,
+              onClick = onChangeChannel,
+            )
+          }
+        }
+      } else if (slot.isBuffering && slot.errorMessage == null) {
         CircularProgressIndicator(
           color = TurboCyanBright,
           strokeWidth = 2.5.dp,
@@ -679,8 +853,42 @@ private fun MultiViewVideoTile(
         }
       }
 
-      // Top-right mini actions (Swap to Main / Change Channel / Fullscreen)
-      // Shown when floating controls are active, focused on TV, or in Portrait
+      // Swap Source / Swap Target Indicator pill
+      if (isSwapSource) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.Center)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xDD3B2404))
+            .border(1.5.dp, SwapGold, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+          Text(
+            text = "⇄ Đang chọn đổi vị trí",
+            color = Color(0xFFFDE68A),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+      } else if (isSwapTargetCandidate) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.Center)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xAA0C1724))
+            .border(1.dp, SwapGold.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+          Text(
+            text = "Chạm để đổi vào đây",
+            color = Color(0xFFFDE68A),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
+      }
+
+      // Top-right mini actions (Swap / Change Channel / Fullscreen)
       AnimatedVisibility(
         visible = showActionButtons || tileFocused,
         enter = fadeIn(),
@@ -696,11 +904,12 @@ private fun MultiViewVideoTile(
           horizontalArrangement = Arrangement.spacedBy(4.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          if (canSwapWithMain) {
+          if (showSwapButton) {
             TileMiniIconButton(
               icon = Icons.Rounded.SwapHoriz,
-              contentDescription = "Đưa lên màn chính",
-              onClick = onSwapWithMain,
+              contentDescription = swapButtonTooltip,
+              highlighted = isSwapSource,
+              onClick = onSwapAction,
             )
           }
           TileMiniIconButton(
@@ -718,6 +927,7 @@ private fun MultiViewVideoTile(
 
       // Bottom-left compact channel & audio badge
       if (showBottomLabel || showActionButtons || tileFocused) {
+        val soundingNow = isAudioActive && !isAllMuted
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -736,18 +946,28 @@ private fun MultiViewVideoTile(
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier
               .clip(RoundedCornerShape(6.dp))
-              .background(if (isAudioActive) TurboCyan else Color(0xAA16202C))
+              .background(
+                when {
+                  soundingNow -> TurboCyan
+                  isAudioActive && isAllMuted -> Color(0xCC4A1919)
+                  else -> Color(0xAA16202C)
+                },
+              )
               .padding(horizontal = 5.dp, vertical = 2.dp),
           ) {
             Icon(
-              imageVector = if (isAudioActive) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-              contentDescription = if (isAudioActive) "Đang phát tiếng" else "Đã tắt tiếng",
-              tint = if (isAudioActive) TurboOnCyan else TurboTextMuted,
+              imageVector = if (soundingNow) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+              contentDescription = if (soundingNow) "Đang phát tiếng" else "Đã tắt tiếng",
+              tint = when {
+                soundingNow -> TurboOnCyan
+                isAudioActive && isAllMuted -> Color(0xFFFCA5A5)
+                else -> TurboTextMuted
+              },
               modifier = Modifier.size(11.dp),
             )
             Text(
               text = "${slot.index + 1}",
-              color = if (isAudioActive) TurboOnCyan else Color.White,
+              color = if (soundingNow) TurboOnCyan else Color.White,
               fontSize = 10.sp,
               fontWeight = FontWeight.ExtraBold,
             )
@@ -813,6 +1033,7 @@ private fun MultiViewVideoTile(
 private fun TileMiniIconButton(
   icon: androidx.compose.ui.graphics.vector.ImageVector,
   contentDescription: String,
+  highlighted: Boolean = false,
   onClick: () -> Unit,
 ) {
   val interaction = remember { MutableInteractionSource() }
@@ -821,10 +1042,20 @@ private fun TileMiniIconButton(
     modifier = Modifier
       .size(28.dp)
       .clip(CircleShape)
-      .background(if (focused) TurboCyan else Color(0xBA091019))
+      .background(
+        when {
+          focused -> TurboCyan
+          highlighted -> SwapGold
+          else -> Color(0xBA091019)
+        },
+      )
       .border(
-        width = if (focused) 1.5.dp else 1.dp,
-        color = if (focused) Color.White else Color(0x66FFFFFF),
+        width = if (focused || highlighted) 1.5.dp else 1.dp,
+        color = when {
+          focused -> Color.White
+          highlighted -> Color(0xFFFDE68A)
+          else -> Color(0x66FFFFFF)
+        },
         shape = CircleShape,
       )
       .clickable(interactionSource = interaction, indication = null, onClick = onClick),
@@ -833,7 +1064,7 @@ private fun TileMiniIconButton(
     Icon(
       imageVector = icon,
       contentDescription = contentDescription,
-      tint = if (focused) TurboOnCyan else Color.White,
+      tint = if (focused || highlighted) TurboOnCyan else Color.White,
       modifier = Modifier.size(15.dp),
     )
   }
@@ -882,25 +1113,76 @@ private fun MultiViewChannelPickerDialog(
 ) {
   val configuration = LocalConfiguration.current
   val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+  val firstItemFocusRequester = remember { FocusRequester() }
 
   var searchQuery by remember { mutableStateOf("") }
   var selectedCategory by remember { mutableStateOf(TurboUiState.CATEGORY_ALL) }
+  var prioritizeLiveAndFav by remember { mutableStateOf(true) }
 
-  val filtered = remember(channels, selectedCategory, searchQuery) {
+  val onlineCount = remember(channels) {
+    channels.distinctBy { it.streamUrl }.count { it.healthStatus == ChannelHealth.ONLINE }
+  }
+
+  // Insert "Đang sống" chip right after "Tất cả"
+  val pickerCategories = remember(categories) {
+    buildList {
+      var inserted = false
+      categories.forEach { cat ->
+        add(cat)
+        if (!inserted && cat == TurboUiState.CATEGORY_ALL) {
+          add(PICKER_CATEGORY_LIVE)
+          inserted = true
+        }
+      }
+      if (!inserted) {
+        add(0, PICKER_CATEGORY_LIVE)
+      }
+    }
+  }
+
+  val filtered = remember(channels, selectedCategory, searchQuery, prioritizeLiveAndFav) {
     val q = searchQuery.trim().lowercase()
     val byCat = when (selectedCategory) {
       TurboUiState.CATEGORY_ALL -> channels.distinctBy { it.streamUrl }
-      TurboUiState.CATEGORY_RECENT -> channels.filter { it.lastWatchedAt > 0L }.sortedByDescending { it.lastWatchedAt }.distinctBy { it.streamUrl }
-      TurboUiState.CATEGORY_FAVORITE -> channels.filter { it.isFavorite }.distinctBy { it.streamUrl }
+      PICKER_CATEGORY_LIVE -> channels
+        .filter { it.healthStatus == ChannelHealth.ONLINE }
+        .distinctBy { it.streamUrl }
+      TurboUiState.CATEGORY_RECENT -> channels
+        .filter { it.lastWatchedAt > 0L }
+        .sortedByDescending { it.lastWatchedAt }
+        .distinctBy { it.streamUrl }
+      TurboUiState.CATEGORY_FAVORITE -> channels
+        .filter { it.isFavorite }
+        .distinctBy { it.streamUrl }
       else -> channels.filter { it.group.equals(selectedCategory, ignoreCase = true) }
     }
-    if (q.isEmpty()) {
+    val searched = if (q.isEmpty()) {
       byCat
     } else {
       byCat.filter { ch ->
         ch.name.lowercase().contains(q) || ch.group.lowercase().contains(q)
       }
     }
+    if (prioritizeLiveAndFav && selectedCategory != TurboUiState.CATEGORY_RECENT) {
+      // Stable priority tiering: Favorite+Live -> Favorite -> Live -> Unknown -> Offline
+      searched.sortedBy { ch ->
+        when {
+          ch.isFavorite && ch.healthStatus == ChannelHealth.ONLINE -> 0
+          ch.isFavorite -> 1
+          ch.healthStatus == ChannelHealth.ONLINE -> 2
+          ch.healthStatus == ChannelHealth.OFFLINE -> 4
+          else -> 3
+        }
+      }
+    } else {
+      searched
+    }
+  }
+
+  // Request initial focus cleanly into the 5x4 grid for instant Android TV remote navigation
+  LaunchedEffect(Unit) {
+    delay(60L)
+    runCatching { firstItemFocusRequester.requestFocus() }
   }
 
   Box(
@@ -934,236 +1216,355 @@ private fun MultiViewChannelPickerDialog(
         )
         .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        if (isLandscape) {
-          // Single-line compact Header + Inline Search + Close so 4 full rows fit cleanly on screen
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.GridView,
-              contentDescription = null,
-              tint = TurboCyanBright,
-              modifier = Modifier.size(18.dp),
-            )
-            Text(
-              text = "Chọn kênh • Màn hình #$slotNumber",
-              color = TurboTextPrimary,
-              fontSize = 14.sp,
-              fontWeight = FontWeight.Bold,
-              maxLines = 1,
-            )
-            Text(
-              text = "(${filtered.size})",
-              color = TurboCyanBright,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.SemiBold,
-            )
+      if (isLandscape) {
+        // Single-line compact Header + Inline Search + Priority Toggle + Close
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(7.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.GridView,
+            contentDescription = null,
+            tint = TurboCyanBright,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = "Chọn kênh • Ô #$slotNumber",
+            color = TurboTextPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+          )
+          Text(
+            text = "(${filtered.size})",
+            color = TurboCyanBright,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+          )
 
-            // Inline Search Box
-            PickerSearchBar(
-              query = searchQuery,
-              onQueryChange = { searchQuery = it },
-              modifier = Modifier
-                .weight(1f)
-                .height(34.dp),
-            )
-
-            // Close Pill
-            val closeInt = remember { MutableInteractionSource() }
-            val closeFocused by closeInt.collectIsFocusedAsState()
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(3.dp),
-              modifier = Modifier
-                .height(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (closeFocused) TurboCyan else Color(0xFF172230))
-                .border(
-                  width = if (closeFocused) 1.5.dp else 1.dp,
-                  color = if (closeFocused) Color.White else Color(0xFF283B52),
-                  shape = RoundedCornerShape(10.dp),
-                )
-                .clickable(interactionSource = closeInt, indication = null, onClick = onDismiss)
-                .padding(horizontal = 10.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Đóng",
-                tint = if (closeFocused) TurboOnCyan else TurboCyanBright,
-                modifier = Modifier.size(15.dp),
-              )
-              Text(
-                text = "Đóng",
-                color = if (closeFocused) TurboOnCyan else TurboTextPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-              )
-            }
-          }
-        } else {
-          // Portrait Header + Search
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.GridView,
-              contentDescription = null,
-              tint = TurboCyanBright,
-              modifier = Modifier.size(19.dp),
-            )
-            Text(
-              text = "Chọn kênh • Màn hình #$slotNumber (${filtered.size})",
-              color = TurboTextPrimary,
-              fontSize = 14.5.sp,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.weight(1f),
-            )
-            Box(
-              modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF172230))
-                .clickable(onClick = onDismiss),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Đóng",
-                tint = TurboTextPrimary,
-                modifier = Modifier.size(17.dp),
-              )
-            }
-          }
           PickerSearchBar(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
             modifier = Modifier
-              .fillMaxWidth()
-              .height(36.dp),
+              .weight(1f)
+              .height(34.dp),
           )
-        }
 
-        // Branch category filter chips
-        LazyRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          contentPadding = PaddingValues(horizontal = 1.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          items(categories, key = { it }) { cat ->
-            val isSel = selectedCategory == cat
-            val catInt = remember { MutableInteractionSource() }
-            val catFocused by catInt.collectIsFocusedAsState()
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(
-                  when {
-                    catFocused -> TurboCyanBright
-                    isSel -> TurboCyan
-                    else -> Color(0xFF141E2B)
-                  },
-                )
-                .border(
-                  width = if (catFocused) 1.5.dp else 1.dp,
-                  color = if (catFocused) Color.White else if (isSel) TurboCyanBright else Color(0xFF223144),
-                  shape = RoundedCornerShape(14.dp),
-                )
-                .clickable(interactionSource = catInt, indication = null) { selectedCategory = cat }
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-              Text(
-                text = cat,
-                color = if (isSel || catFocused) TurboOnCyan else TurboTextPrimary,
-                fontSize = 11.sp,
-                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-              )
-            }
-          }
-        }
-
-        // 5-Column x 4-Row Channel Grid (Landscape) / 3-Column x 6-Row Grid (Portrait)
-        if (filtered.isEmpty()) {
-          Box(
+          // Priority Sort Pill (Live & Favorites first)
+          val prioInt = remember { MutableInteractionSource() }
+          val prioFocused by prioInt.collectIsFocusedAsState()
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
-              .fillMaxWidth()
-              .weight(1f),
-            contentAlignment = Alignment.Center,
+              .height(34.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(
+                when {
+                  prioFocused -> TurboCyanBright
+                  prioritizeLiveAndFav -> Color(0xFF143125)
+                  else -> Color(0xFF141E2B)
+                },
+              )
+              .border(
+                width = if (prioFocused) 1.5.dp else 1.dp,
+                color = when {
+                  prioFocused -> Color.White
+                  prioritizeLiveAndFav -> LiveGreen
+                  else -> Color(0xFF283B52)
+                },
+                shape = RoundedCornerShape(10.dp),
+              )
+              .clickable(interactionSource = prioInt, indication = null) {
+                prioritizeLiveAndFav = !prioritizeLiveAndFav
+              }
+              .padding(horizontal = 9.dp),
           ) {
+            Icon(
+              imageVector = Icons.Rounded.Star,
+              contentDescription = "Ưu tiên kênh sống và yêu thích",
+              tint = when {
+                prioFocused -> TurboOnCyan
+                prioritizeLiveAndFav -> LiveGreen
+                else -> TurboTextMuted
+              },
+              modifier = Modifier.size(14.dp),
+            )
             Text(
-              text = "Không tìm thấy kênh phù hợp",
-              color = TurboTextMuted,
-              fontSize = 13.sp,
+              text = "Ưu tiên Sống/Tim",
+              color = when {
+                prioFocused -> TurboOnCyan
+                prioritizeLiveAndFav -> Color(0xFFBBF7D0)
+                else -> TurboTextSecondary
+              },
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
             )
           }
-        } else {
-          BoxWithConstraints(
+
+          // Close Pill
+          val closeInt = remember { MutableInteractionSource() }
+          val closeFocused by closeInt.collectIsFocusedAsState()
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier
-              .fillMaxWidth()
-              .weight(1f),
+              .height(34.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(if (closeFocused) TurboCyan else Color(0xFF172230))
+              .border(
+                width = if (closeFocused) 1.5.dp else 1.dp,
+                color = if (closeFocused) Color.White else Color(0xFF283B52),
+                shape = RoundedCornerShape(10.dp),
+              )
+              .clickable(interactionSource = closeInt, indication = null, onClick = onDismiss)
+              .padding(horizontal = 10.dp),
           ) {
-            val cols = if (isLandscape) 5 else 3
-            val visibleRows = if (isLandscape) 4 else 6
-            val rowGap = 6.dp
-            val cellHeight = ((maxHeight - rowGap * (visibleRows - 1)) / visibleRows)
-              .coerceIn(52.dp, 92.dp)
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = "Đóng",
+              tint = if (closeFocused) TurboOnCyan else TurboCyanBright,
+              modifier = Modifier.size(15.dp),
+            )
+            Text(
+              text = "Đóng",
+              color = if (closeFocused) TurboOnCyan else TurboTextPrimary,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+      } else {
+        // Portrait Header + Search + Priority Toggle
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.GridView,
+            contentDescription = null,
+            tint = TurboCyanBright,
+            modifier = Modifier.size(19.dp),
+          )
+          Text(
+            text = "Chọn kênh • Ô #$slotNumber (${filtered.size})",
+            color = TurboTextPrimary,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f),
+          )
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(10.dp))
+              .background(if (prioritizeLiveAndFav) Color(0xFF143125) else Color(0xFF172230))
+              .border(1.dp, if (prioritizeLiveAndFav) LiveGreen else Color(0xFF283B52), RoundedCornerShape(10.dp))
+              .clickable { prioritizeLiveAndFav = !prioritizeLiveAndFav }
+              .padding(horizontal = 8.dp, vertical = 5.dp),
+          ) {
+            Text(
+              text = "★ Sống/Tim",
+              color = if (prioritizeLiveAndFav) Color(0xFFBBF7D0) else TurboTextSecondary,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+          Box(
+            modifier = Modifier
+              .size(32.dp)
+              .clip(CircleShape)
+              .background(Color(0xFF172230))
+              .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = "Đóng",
+              tint = TurboTextPrimary,
+              modifier = Modifier.size(17.dp),
+            )
+          }
+        }
+        PickerSearchBar(
+          query = searchQuery,
+          onQueryChange = { searchQuery = it },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(36.dp),
+        )
+      }
 
-            LazyVerticalGrid(
-              columns = GridCells.Fixed(cols),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalArrangement = Arrangement.spacedBy(rowGap),
-              modifier = Modifier.fillMaxSize(),
-            ) {
-              items(filtered, key = { it.id }) { ch ->
-                val isCurrent = ch.id == currentChannelId
-                val inAnotherSlot = !isCurrent && ch.streamUrl in activeMultiViewUrls
-                val cellInt = remember { MutableInteractionSource() }
-                val cellFocused by cellInt.collectIsFocusedAsState()
+      // Branch + Live category filter chips
+      LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(horizontal = 1.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        items(pickerCategories, key = { it }) { cat ->
+          val isSel = selectedCategory == cat
+          val isLiveChip = cat == PICKER_CATEGORY_LIVE
+          val label = if (isLiveChip) {
+            if (onlineCount > 0) "● Đang sống ($onlineCount)" else "● Đang sống"
+          } else {
+            cat
+          }
+          val catInt = remember { MutableInteractionSource() }
+          val catFocused by catInt.collectIsFocusedAsState()
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(14.dp))
+              .background(
+                when {
+                  catFocused -> TurboCyanBright
+                  isSel && isLiveChip -> LiveGreen
+                  isSel -> TurboCyan
+                  isLiveChip && onlineCount > 0 -> Color(0xFF122B20)
+                  else -> Color(0xFF141E2B)
+                },
+              )
+              .border(
+                width = if (catFocused) 1.5.dp else 1.dp,
+                color = when {
+                  catFocused -> Color.White
+                  isSel && isLiveChip -> Color(0xFF86EFAC)
+                  isSel -> TurboCyanBright
+                  isLiveChip && onlineCount > 0 -> LiveGreen.copy(alpha = 0.6f)
+                  else -> Color(0xFF223144)
+                },
+                shape = RoundedCornerShape(14.dp),
+              )
+              .clickable(interactionSource = catInt, indication = null) { selectedCategory = cat }
+              .padding(horizontal = 10.dp, vertical = 4.dp),
+          ) {
+            Text(
+              text = label,
+              color = when {
+                isSel || catFocused -> TurboOnCyan
+                isLiveChip && onlineCount > 0 -> Color(0xFF86EFAC)
+                else -> TurboTextPrimary
+              },
+              fontSize = 11.sp,
+              fontWeight = if (isSel || isLiveChip) FontWeight.Bold else FontWeight.Medium,
+              maxLines = 1,
+            )
+          }
+        }
+      }
 
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(7.dp),
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .height(cellHeight)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                      when {
-                        cellFocused -> Color(0xFF17384A)
-                        isCurrent -> Color(0xFF102C3A)
-                        inAnotherSlot -> Color(0xFF121C29)
-                        else -> Color(0xFF0E1621)
-                      },
-                    )
-                    .border(
-                      width = if (cellFocused || isCurrent) 1.5.dp else 1.dp,
-                      color = when {
-                        cellFocused -> Color.White
-                        isCurrent -> TurboCyanBright
-                        inAnotherSlot -> Color(0xFF2D435B)
-                        else -> Color(0xFF1B2838)
-                      },
-                      shape = RoundedCornerShape(10.dp),
-                    )
-                    .clickable(interactionSource = cellInt, indication = null) {
-                      onSelectChannel(ch)
-                    }
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
-                ) {
+      // 5-Column x 4-Row Channel Grid (Landscape/TV) / 3-Column x 6-Row Grid (Portrait)
+      if (filtered.isEmpty()) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = if (selectedCategory == PICKER_CATEGORY_LIVE) {
+              "Chưa có kênh nào được đánh dấu sống — hãy phát kênh hoặc quét kênh trong Cài đặt"
+            } else {
+              "Không tìm thấy kênh phù hợp"
+            },
+            color = TurboTextMuted,
+            fontSize = 12.5.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 16.dp),
+          )
+        }
+      } else {
+        BoxWithConstraints(
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        ) {
+          val cols = if (isLandscape) 5 else 3
+          val visibleRows = if (isLandscape) 4 else 6
+          val rowGap = 6.dp
+          val cellHeight = ((maxHeight - rowGap * (visibleRows - 1)) / visibleRows)
+            .coerceIn(52.dp, 92.dp)
+
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(cols),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(rowGap),
+            modifier = Modifier.fillMaxSize(),
+          ) {
+            itemsIndexed(filtered, key = { _, ch -> ch.id }) { idx, ch ->
+              val isCurrent = ch.id == currentChannelId
+              val inAnotherSlot = !isCurrent && ch.streamUrl in activeMultiViewUrls
+              val isOnline = ch.healthStatus == ChannelHealth.ONLINE
+              val cellInt = remember { MutableInteractionSource() }
+              val cellFocused by cellInt.collectIsFocusedAsState()
+
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier
+                  .then(if (idx == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier)
+                  .fillMaxWidth()
+                  .height(cellHeight)
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(
+                    when {
+                      cellFocused -> Color(0xFF17384A)
+                      isCurrent -> Color(0xFF102C3A)
+                      inAnotherSlot -> Color(0xFF121C29)
+                      else -> Color(0xFF0E1621)
+                    },
+                  )
+                  .border(
+                    width = if (cellFocused || isCurrent) 1.5.dp else 1.dp,
+                    color = when {
+                      cellFocused -> Color.White
+                      isCurrent -> TurboCyanBright
+                      inAnotherSlot -> Color(0xFF2D435B)
+                      isOnline -> LiveGreen.copy(alpha = 0.45f)
+                      else -> Color(0xFF1B2838)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                  )
+                  .clickable(interactionSource = cellInt, indication = null) {
+                    onSelectChannel(ch)
+                  }
+                  .padding(horizontal = 7.dp, vertical = 5.dp),
+              ) {
+                Box {
                   ChannelLogoTile(
                     channel = ch,
                     isSelected = isCurrent,
                     width = 40.dp,
                     height = 34.dp,
                   )
-                  Column(
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.weight(1f),
+                  if (isOnline) {
+                    Box(
+                      modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(LiveGreen)
+                        .border(1.dp, Color(0xFF0B141D), CircleShape),
+                    )
+                  }
+                }
+                Column(
+                  verticalArrangement = Arrangement.Center,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                   ) {
+                    if (ch.isFavorite) {
+                      Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = "Yêu thích",
+                        tint = FavPink,
+                        modifier = Modifier.size(10.5.dp),
+                      )
+                    }
                     Text(
                       text = ch.name,
                       color = if (cellFocused || isCurrent) TurboCyanBright else TurboTextPrimary,
@@ -1173,35 +1574,45 @@ private fun MultiViewChannelPickerDialog(
                       maxLines = 2,
                       overflow = TextOverflow.Ellipsis,
                     )
-                    when {
-                      isCurrent -> {
-                        Text(
-                          text = "● Đang phát",
-                          color = TurboCyanBright,
-                          fontSize = 9.5.sp,
-                          fontWeight = FontWeight.Bold,
-                          maxLines = 1,
-                        )
-                      }
-                      inAnotherSlot -> {
-                        Text(
-                          text = "● Đang mở ô khác",
-                          color = Color(0xFFF6C453),
-                          fontSize = 9.5.sp,
-                          fontWeight = FontWeight.Medium,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                      }
-                      else -> {
-                        Text(
-                          text = ch.group,
-                          color = TurboTextMuted,
-                          fontSize = 9.5.sp,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                      }
+                  }
+                  when {
+                    isCurrent -> {
+                      Text(
+                        text = "● Đang phát",
+                        color = TurboCyanBright,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                      )
+                    }
+                    inAnotherSlot -> {
+                      Text(
+                        text = "● Đang mở ô khác",
+                        color = Color(0xFFF6C453),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    isOnline -> {
+                      Text(
+                        text = "● LIVE • ${ch.group}",
+                        color = Color(0xFF86EFAC),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    else -> {
+                      Text(
+                        text = ch.group,
+                        color = TurboTextMuted,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
                     }
                   }
                 }
@@ -1211,6 +1622,7 @@ private fun MultiViewChannelPickerDialog(
         }
       }
     }
+  }
 }
 
 @Composable

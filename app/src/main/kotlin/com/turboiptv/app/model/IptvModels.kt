@@ -267,6 +267,9 @@ data class PlayerSettings(
   val autoCheckUpdates: Boolean = true,
   val skippedUpdateVersion: String = "",
   val bundledCatalogVersion: Int = 0,
+  val multiViewLastLayout: MultiViewLayout = MultiViewLayout.SPLIT_3,
+  val multiViewFitMode: MultiViewFitMode = MultiViewFitMode.FILL,
+  val multiViewSavedSlotIds: List<String> = emptyList(),
   val translation: TranslationSettings = TranslationSettings(),
 )
 
@@ -339,6 +342,7 @@ data class PlayerPlaybackState(
   val hudInfo: VideoHudInfo = VideoHudInfo(),
 )
 
+@Serializable
 enum class MultiViewLayout(
   val slotCount: Int,
   val shortLabel: String,
@@ -350,11 +354,29 @@ enum class MultiViewLayout(
   SPLIT_4(4, "4 MH", "Chia 4 màn hình"),
 }
 
+@Serializable
+enum class MultiViewFitMode(
+  val label: String,
+  val shortLabel: String,
+) {
+  FILL("Tràn khung", "Tràn"),
+  ZOOM("Phóng lấp", "Phóng"),
+  FIT("Chuẩn 16:9", "16:9");
+
+  fun next(): MultiViewFitMode = when (this) {
+    FILL -> ZOOM
+    ZOOM -> FIT
+    FIT -> FILL
+  }
+}
+
 data class MultiViewSlotState(
   val index: Int,
   val channel: Channel? = null,
   val isPlaying: Boolean = false,
   val isBuffering: Boolean = false,
+  val reconnectAttempt: Int = 0,
+  val maxReconnectAttempts: Int = 3,
   val errorMessage: String? = null,
   val videoWidth: Int = 0,
   val videoHeight: Int = 0,
@@ -363,8 +385,11 @@ data class MultiViewSlotState(
 data class MultiViewUiState(
   val layout: MultiViewLayout = MultiViewLayout.SINGLE,
   val activeAudioSlotIndex: Int = 0,
+  val isAllMuted: Boolean = false,
   val slots: List<MultiViewSlotState> = List(4) { MultiViewSlotState(index = it) },
   val pickingForSlotIndex: Int? = null,
+  val swapSourceSlotIndex: Int? = null,
+  val controlsWakeTick: Int = 0,
 ) {
   val isActive: Boolean
     get() = layout != MultiViewLayout.SINGLE

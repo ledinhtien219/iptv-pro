@@ -334,10 +334,10 @@ class MainActivity : ComponentActivity() {
         // 2) Close Settings if open (returning straight to Fullscreen on TV or if opened from Fullscreen)
         // 3) In Fullscreen: on TV/Box stay in Fullscreen (double-Back to exit); on Phone return to Portrait list!
         BackHandler(enabled = multiViewState.isActive) {
-          if (multiViewState.pickingForSlotIndex != null) {
-            viewModel.closeMultiViewChannelPicker()
-          } else {
-            viewModel.exitMultiView()
+          when {
+            multiViewState.swapSourceSlotIndex != null -> viewModel.cancelMultiViewSwap()
+            multiViewState.pickingForSlotIndex != null -> viewModel.closeMultiViewChannelPicker()
+            else -> viewModel.exitMultiView()
           }
         }
         BackHandler(enabled = !multiViewState.isActive && uiState.isFullscreenDrawerOpen) {
@@ -381,12 +381,17 @@ class MainActivity : ComponentActivity() {
                   players = multiViewPlayers,
                   allChannels = uiState.scopedChannels.ifEmpty { uiState.channels },
                   categories = uiState.categories,
+                  fitMode = uiState.settings.multiViewFitMode,
+                  isTvOrBox = isTvOrBoxDevice,
                   onSelectLayout = viewModel::setMultiViewLayout,
                   onSelectAudioSlot = viewModel::selectMultiViewAudioSlot,
+                  onToggleMuteAll = viewModel::toggleMultiViewMuteAll,
+                  onCycleFitMode = viewModel::cycleMultiViewFitMode,
                   onOpenChannelPicker = viewModel::openMultiViewChannelPicker,
                   onCloseChannelPicker = viewModel::closeMultiViewChannelPicker,
                   onPickChannelForSlot = viewModel::pickMultiViewSlotChannel,
-                  onSwapWithMain = viewModel::swapMultiViewSlotWithMain,
+                  onSwapSlotAction = viewModel::handleMultiViewSwapAction,
+                  onCancelSwap = viewModel::cancelMultiViewSwap,
                   onPromoteSlotToFullscreen = viewModel::promoteMultiViewSlotToFullscreen,
                   onRetrySlot = viewModel::retryMultiViewSlot,
                   onExitMultiView = viewModel::exitMultiView,
@@ -570,7 +575,41 @@ class MainActivity : ComponentActivity() {
 
   // Crisp 1-Press Android TV / TV Box Remote Control Support
   override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-    if (viewModel.multiViewState.value.isActive) {
+    val mvState = viewModel.multiViewState.value
+    if (mvState.isActive) {
+      val isFirstPress = (event?.repeatCount ?: 0) == 0
+      if (mvState.pickingForSlotIndex == null && isFirstPress) {
+        val slotNumber = when (keyCode) {
+          KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> 1
+          KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> 2
+          KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_NUMPAD_3 -> 3
+          KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> 4
+          else -> -1
+        }
+        if (slotNumber in 1..mvState.layout.slotCount) {
+          viewModel.selectMultiViewAudioSlotByNumber(slotNumber)
+          return true
+        }
+        when (keyCode) {
+          KeyEvent.KEYCODE_VOLUME_MUTE,
+          KeyEvent.KEYCODE_M -> {
+            viewModel.toggleMultiViewMuteAll()
+            return true
+          }
+          KeyEvent.KEYCODE_MENU,
+          KeyEvent.KEYCODE_INFO,
+          KeyEvent.KEYCODE_GUIDE -> {
+            viewModel.wakeMultiViewControls()
+            return true
+          }
+          KeyEvent.KEYCODE_DPAD_UP,
+          KeyEvent.KEYCODE_DPAD_DOWN,
+          KeyEvent.KEYCODE_DPAD_LEFT,
+          KeyEvent.KEYCODE_DPAD_RIGHT -> {
+            viewModel.wakeMultiViewControls()
+          }
+        }
+      }
       return super.onKeyDown(keyCode, event)
     }
     val state = viewModel.uiState.value
