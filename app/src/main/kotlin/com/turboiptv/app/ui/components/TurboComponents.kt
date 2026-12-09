@@ -210,15 +210,17 @@ fun ChannelLogoTile(
   channel: Channel,
   isSelected: Boolean,
   modifier: Modifier = Modifier,
+  width: androidx.compose.ui.unit.Dp = 58.dp,
+  height: androidx.compose.ui.unit.Dp = 46.dp,
 ) {
   val context = LocalContext.current
-  val shape = RoundedCornerShape(10.dp)
+  val shape = RoundedCornerShape(if (width < 46.dp) 7.dp else 10.dp)
   val borderColor = if (isSelected) TurboCyan.copy(alpha = 0.55f) else Color(0xFF243345)
   var imageFailed by remember(channel.logoUrl) { mutableStateOf(false) }
 
   Box(
     modifier = modifier
-      .size(width = 58.dp, height = 46.dp)
+      .size(width = width, height = height)
       .clip(shape)
       .background(
         Brush.verticalGradient(
@@ -243,7 +245,7 @@ fun ChannelLogoTile(
         onError = { imageFailed = true },
         modifier = Modifier
           .fillMaxSize()
-          .padding(4.dp),
+          .padding(if (width < 46.dp) 2.dp else 4.dp),
       )
     } else {
       StyledChannelLogoFallback(channel.logoCode)

@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -273,18 +274,29 @@ class MainActivity : ComponentActivity() {
         }
 
         // Apply true edge-to-edge immersive fullscreen hiding notification/status & nav bars
+        val isLandscapeNow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         LaunchedEffect(
           uiState.isFullscreen,
           uiState.showSettings,
           uiState.settings.autoRotateFullscreen,
           uiState.isInPipMode,
           multiViewState.isActive,
+          isLandscapeNow,
         ) {
           if (multiViewState.isActive && !uiState.isInPipMode) {
-            // Multi-View keeps screen awake and allows seamless free rotation (Portrait stacked <-> Landscape 2/3/4 grid)
-            isFullscreenActive = false
+            // Multi-View goes true edge-to-edge immersive in Landscape / TV and keeps free Portrait <-> Landscape rotation
+            val multiViewImmersive = isLandscapeNow || isTvOrBoxDevice
+            isFullscreenActive = multiViewImmersive
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            showSystemBars()
+            configureDisplayCutoutMode()
+            if (multiViewImmersive) {
+              hideSystemBarsImmersive()
+              window.decorView.post {
+                if (isFullscreenActive) hideSystemBarsImmersive()
+              }
+            } else {
+              showSystemBars()
+            }
             if (!isTvOrBoxDevice) {
               activeOrientationLock = OrientationLock.NONE
               requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -773,6 +785,10 @@ class MainActivity : ComponentActivity() {
           }
         }
       }
+    }
+
+    if (viewModel.multiViewState.value.isActive && !state.isInPipMode) {
+      isFullscreenActive = (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) || isTvOrBoxDevice
     }
 
     configureDisplayCutoutMode()
