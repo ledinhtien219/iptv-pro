@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Radar
@@ -129,6 +130,7 @@ fun MainScreen(
   onVoiceSearchClick: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenDiscovery: () -> Unit,
+  onOpenMultiView: () -> Unit,
   onStopHealthScan: () -> Unit,
   onDrawerOpenChange: (Boolean) -> Unit,
   onTogglePlayPause: () -> Unit,
@@ -193,6 +195,7 @@ fun MainScreen(
   val latestOnToggleFullscreen = rememberUpdatedState(onToggleFullscreen)
   val latestOnOpenSettings = rememberUpdatedState(onOpenSettings)
   val latestOnOpenDiscovery = rememberUpdatedState(onOpenDiscovery)
+  val latestOnOpenMultiView = rememberUpdatedState(onOpenMultiView)
   val latestOnVoiceSearchClick = rememberUpdatedState(onVoiceSearchClick)
   val latestOnEnterPip = rememberUpdatedState(onEnterPip)
   val latestOnCycleAspectRatio = rememberUpdatedState(onCycleAspectRatio)
@@ -244,6 +247,7 @@ fun MainScreen(
         onToggleFullscreen = { latestOnToggleFullscreen.value() },
         onOpenSettings = { latestOnOpenSettings.value() },
         onOpenDiscovery = { latestOnOpenDiscovery.value() },
+        onOpenMultiView = { latestOnOpenMultiView.value() },
         onVoiceSearchClick = { latestOnVoiceSearchClick.value() },
         onEnterPip = { latestOnEnterPip.value() },
         onCycleAspectRatio = { latestOnCycleAspectRatio.value() },
@@ -290,6 +294,7 @@ fun MainScreen(
           onClickSleepTimer = { showSleepTimerFromTopBar = true },
           onClickTranslation = { showTranslationFromTopBar = true },
           onClickDiscovery = onOpenDiscovery,
+          onClickMultiView = onOpenMultiView,
           onVoiceSearchClick = onVoiceSearchClick,
           onOpenSettings = onOpenSettings,
           isTvCompact = true,
@@ -537,6 +542,7 @@ fun MainScreen(
         onClickSleepTimer = { showSleepTimerFromTopBar = true },
         onClickTranslation = { showTranslationFromTopBar = true },
         onClickDiscovery = onOpenDiscovery,
+        onClickMultiView = onOpenMultiView,
         onVoiceSearchClick = onVoiceSearchClick,
         onOpenSettings = onOpenSettings,
         isTvCompact = false,
@@ -915,6 +921,7 @@ private fun TurboTopBar(
   onClickSleepTimer: () -> Unit,
   onClickTranslation: () -> Unit,
   onClickDiscovery: () -> Unit,
+  onClickMultiView: () -> Unit,
   onVoiceSearchClick: () -> Unit,
   onOpenSettings: () -> Unit,
   isTvCompact: Boolean,
@@ -990,6 +997,30 @@ private fun TurboTopBar(
             fontWeight = FontWeight.Bold,
           )
         }
+      }
+
+      // Multi-View (2/3/4 Split Screen) Quick Button
+      val mvInt = remember { MutableInteractionSource() }
+      val mvFocused by mvInt.collectIsFocusedAsState()
+      Box(
+        modifier = Modifier
+          .size(34.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(if (mvFocused) TurboCyan else TurboSurfaceElevated)
+          .border(
+            width = if (mvFocused) 2.dp else 1.dp,
+            color = if (mvFocused) Color.White else TurboCyan.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(10.dp),
+          )
+          .clickable(interactionSource = mvInt, indication = null, onClick = onClickMultiView),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.GridView,
+          contentDescription = "Chia 2/3/4 màn hình",
+          tint = if (mvFocused) TurboOnCyan else TurboCyanBright,
+          modifier = Modifier.size(18.dp),
+        )
       }
 
       // Auto-Discovery Catalog Quick Button

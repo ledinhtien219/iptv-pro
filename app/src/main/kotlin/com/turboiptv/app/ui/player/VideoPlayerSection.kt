@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -199,6 +200,7 @@ fun VideoPlayerSection(
   onToggleFullscreen: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenDiscovery: () -> Unit,
+  onOpenMultiView: () -> Unit = {},
   onVoiceSearchClick: () -> Unit,
   onEnterPip: () -> Unit,
   onCycleAspectRatio: () -> Unit,
@@ -820,6 +822,17 @@ fun VideoPlayerSection(
           onClick = {
             interactionCounter++
             showTranslationDialog = true
+          },
+        )
+
+        // Multi-View (2 / 3 / 4 Split Screen)
+        CompactOverlayChip(
+          icon = Icons.Rounded.GridView,
+          label = "Chia MH",
+          highlighted = false,
+          onClick = {
+            controlsVisible = false
+            onOpenMultiView()
           },
         )
 

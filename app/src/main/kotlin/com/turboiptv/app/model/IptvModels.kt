@@ -338,3 +338,37 @@ data class PlayerPlaybackState(
   val errorMessage: String? = null,
   val hudInfo: VideoHudInfo = VideoHudInfo(),
 )
+
+enum class MultiViewLayout(
+  val slotCount: Int,
+  val shortLabel: String,
+  val title: String,
+) {
+  SINGLE(1, "1 MH", "1 màn hình"),
+  SPLIT_2(2, "2 MH", "Chia 2 màn hình"),
+  SPLIT_3(3, "3 MH", "Chia 3 màn hình"),
+  SPLIT_4(4, "4 MH", "Chia 4 màn hình"),
+}
+
+data class MultiViewSlotState(
+  val index: Int,
+  val channel: Channel? = null,
+  val isPlaying: Boolean = false,
+  val isBuffering: Boolean = false,
+  val errorMessage: String? = null,
+  val videoWidth: Int = 0,
+  val videoHeight: Int = 0,
+)
+
+data class MultiViewUiState(
+  val layout: MultiViewLayout = MultiViewLayout.SINGLE,
+  val activeAudioSlotIndex: Int = 0,
+  val slots: List<MultiViewSlotState> = List(4) { MultiViewSlotState(index = it) },
+  val pickingForSlotIndex: Int? = null,
+) {
+  val isActive: Boolean
+    get() = layout != MultiViewLayout.SINGLE
+
+  val activeSlots: List<MultiViewSlotState>
+    get() = slots.take(layout.slotCount)
+}

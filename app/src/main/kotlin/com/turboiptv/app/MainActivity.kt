@@ -50,6 +50,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.turboiptv.app.ui.TurboIptvViewModel
 import com.turboiptv.app.ui.discovery.IptvDiscoveryDialog
 import com.turboiptv.app.ui.main.MainScreen
+import com.turboiptv.app.ui.player.MultiViewScreen
 import com.turboiptv.app.ui.settings.AppUpdateDialog
 import com.turboiptv.app.ui.settings.SettingsScreen
 import com.turboiptv.app.ui.theme.TurboBgDeep
@@ -144,6 +145,8 @@ class MainActivity : ComponentActivity() {
         val translationState by viewModel.translationState.collectAsState()
         val discoveryState by viewModel.discoveryState.collectAsState()
         val updateState by viewModel.updateState.collectAsState()
+        val multiViewState by viewModel.multiViewState.collectAsState()
+        val multiViewPlayers by viewModel.multiViewPlayers.collectAsState()
         val player by viewModel.playerManager.playerFlow.collectAsState()
         var showDiscoveryDialog by remember { mutableStateOf(false) }
 
@@ -262,9 +265,9 @@ class MainActivity : ComponentActivity() {
           }
         }
 
-        // On Android TV / TV Box, always stay in pure Fullscreen whenever channels exist and Settings is closed
-        LaunchedEffect(isTvOrBoxDevice, uiState.showSettings, uiState.channels.isNotEmpty(), uiState.isFullscreen) {
-          if (isTvOrBoxDevice && !uiState.showSettings && uiState.channels.isNotEmpty() && !uiState.isFullscreen) {
+        // On Android TV / TV Box, always stay in pure Fullscreen whenever channels exist and Settings/Multi-View are closed
+        LaunchedEffect(isTvOrBoxDevice, uiState.showSettings, multiViewState.isActive, uiState.channels.isNotEmpty(), uiState.isFullscreen) {
+          if (isTvOrBoxDevice && !uiState.showSettings && !multiViewState.isActive && uiState.channels.isNotEmpty() && !uiState.isFullscreen) {
             viewModel.setFullscreen(true)
           }
         }
@@ -275,15 +278,27 @@ class MainActivity : ComponentActivity() {
           uiState.showSettings,
           uiState.settings.autoRotateFullscreen,
           uiState.isInPipMode,
+          multiViewState.isActive,
         ) {
-          val effectiveFullscreen = uiState.isFullscreen && !uiState.showSettings && !uiState.isInPipMode
-          isFullscreenActive = effectiveFullscreen
-          if (!uiState.isInPipMode) {
-            applyFullscreenMode(
-              fullscreen = effectiveFullscreen,
-              autoRotateLandscape = uiState.settings.autoRotateFullscreen,
-              isSettingsOpen = uiState.showSettings,
-            )
+          if (multiViewState.isActive && !uiState.isInPipMode) {
+            // Multi-View keeps screen awake and allows seamless free rotation (Portrait stacked <-> Landscape 2/3/4 grid)
+            isFullscreenActive = false
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            showSystemBars()
+            if (!isTvOrBoxDevice) {
+              activeOrientationLock = OrientationLock.NONE
+              requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+          } else {
+            val effectiveFullscreen = uiState.isFullscreen && !uiState.showSettings && !uiState.isInPipMode
+            isFullscreenActive = effectiveFullscreen
+            if (!uiState.isInPipMode) {
+              applyFullscreenMode(
+                fullscreen = effectiveFullscreen,
+                autoRotateLandscape = uiState.settings.autoRotateFullscreen,
+                isSettingsOpen = uiState.showSettings,
+              )
+            }
           }
         }
 
@@ -302,16 +317,24 @@ class MainActivity : ComponentActivity() {
         }
 
         // Hardware/Gesture Back navigation:
+        // 0) Close Multi-View channel picker or exit Multi-View back to 1-screen
         // 1) Close Fullscreen Drawer if open
         // 2) Close Settings if open (returning straight to Fullscreen on TV or if opened from Fullscreen)
         // 3) In Fullscreen: on TV/Box stay in Fullscreen (double-Back to exit); on Phone return to Portrait list!
-        BackHandler(enabled = uiState.isFullscreenDrawerOpen) {
+        BackHandler(enabled = multiViewState.isActive) {
+          if (multiViewState.pickingForSlotIndex != null) {
+            viewModel.closeMultiViewChannelPicker()
+          } else {
+            viewModel.exitMultiView()
+          }
+        }
+        BackHandler(enabled = !multiViewState.isActive && uiState.isFullscreenDrawerOpen) {
           viewModel.setFullscreenDrawerOpen(false)
         }
-        BackHandler(enabled = uiState.showSettings) {
+        BackHandler(enabled = !multiViewState.isActive && uiState.showSettings) {
           viewModel.closeSettings(forceFullscreenOnTv = isTvOrBoxDevice)
         }
-        BackHandler(enabled = uiState.isFullscreen && !uiState.isFullscreenDrawerOpen && !uiState.showSettings) {
+        BackHandler(enabled = !multiViewState.isActive && uiState.isFullscreen && !uiState.isFullscreenDrawerOpen && !uiState.showSettings) {
           if (isTvOrBoxDevice) {
             val now = System.currentTimeMillis()
             if (now - lastBackPressedMs < 2000L) {
@@ -329,12 +352,36 @@ class MainActivity : ComponentActivity() {
           modifier = Modifier.fillMaxSize(),
           color = TurboBgDeep,
         ) {
+          val activeScreenKey = when {
+            multiViewState.isActive && !uiState.isInPipMode -> "multiview"
+            uiState.showSettings && !uiState.isInPipMode -> "settings"
+            else -> "main"
+          }
           AnimatedContent(
-            targetState = uiState.showSettings && !uiState.isInPipMode,
+            targetState = activeScreenKey,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "main_settings_nav",
-          ) { showingSettings ->
-            if (showingSettings) {
+            label = "main_settings_multiview_nav",
+          ) { screenKey ->
+            when (screenKey) {
+              "multiview" -> {
+                MultiViewScreen(
+                  multiViewState = multiViewState,
+                  players = multiViewPlayers,
+                  allChannels = uiState.scopedChannels.ifEmpty { uiState.channels },
+                  categories = uiState.categories,
+                  onSelectLayout = viewModel::setMultiViewLayout,
+                  onSelectAudioSlot = viewModel::selectMultiViewAudioSlot,
+                  onOpenChannelPicker = viewModel::openMultiViewChannelPicker,
+                  onCloseChannelPicker = viewModel::closeMultiViewChannelPicker,
+                  onPickChannelForSlot = viewModel::pickMultiViewSlotChannel,
+                  onSwapWithMain = viewModel::swapMultiViewSlotWithMain,
+                  onPromoteSlotToFullscreen = viewModel::promoteMultiViewSlotToFullscreen,
+                  onRetrySlot = viewModel::retryMultiViewSlot,
+                  onExitMultiView = viewModel::exitMultiView,
+                )
+              }
+
+              "settings" -> {
               SettingsScreen(
                 settings = uiState.settings,
                 playlists = uiState.playlists,
@@ -386,52 +433,56 @@ class MainActivity : ComponentActivity() {
                 onToggleAutoCheckUpdates = viewModel::updateAutoCheckUpdates,
                 onCheckAppUpdate = viewModel::openOrCheckUpdate,
               )
-            } else {
-              MainScreen(
-                uiState = uiState,
-                playbackState = playbackState,
-                translationState = translationState,
-                player = player,
-                onSelectChannel = { ch -> viewModel.selectChannel(ch) },
-                onPrevChannel = viewModel::zapPreviousChannel,
-                onNextChannel = viewModel::zapNextChannel,
-                onToggleFavorite = viewModel::toggleFavorite,
-                onUpdateChannelDetails = viewModel::updateChannelDetails,
-                onDeleteChannel = viewModel::deleteChannel,
-                onSelectCategory = viewModel::selectCategory,
-                onSelectPlaylistFilter = viewModel::selectPlaylistFilter,
-                onSearchQueryChange = viewModel::updateSearchQuery,
-                onVoiceSearchClick = ::launchVoiceSearch,
-                onOpenSettings = viewModel::openSettings,
-                onOpenDiscovery = { showDiscoveryDialog = true },
-                onStopHealthScan = viewModel::stopHealthScan,
-                onDrawerOpenChange = viewModel::setFullscreenDrawerOpen,
-                onTogglePlayPause = viewModel.playerManager::togglePlayPause,
-                onStop = viewModel.playerManager::stopPlayback,
-                onRetry = viewModel.playerManager::retryCurrentChannel,
-                onCancelReconnect = viewModel.playerManager::cancelReconnect,
-                onSeekFraction = viewModel.playerManager::seekToFraction,
-                onSelectQuality = viewModel::selectQuality,
-                onSelectAudioTrack = viewModel::selectAudioTrack,
-                onSelectSubtitleTrack = viewModel::selectSubtitleTrack,
-                onToggleMute = viewModel.playerManager::toggleMute,
-                onSetMuted = viewModel.playerManager::setMuted,
-                onToggleFullscreen = {
-                  if (isTvOrBoxDevice && uiState.isFullscreen) {
-                    viewModel.setFullscreenDrawerOpen(true)
-                  } else {
-                    viewModel.toggleFullscreen()
-                  }
-                },
-                onEnterPip = ::enterPipModeIfSupported,
-                onCycleAspectRatio = viewModel::cycleAspectRatio,
-                onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
-                onUpdateTranslationSettings = viewModel::updateTranslationSettings,
-                onRequestMicPermission = {
-                  recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                },
-                onTestTranslation = viewModel::testLiveTranslation,
-              )
+              }
+
+              else -> {
+                MainScreen(
+                  uiState = uiState,
+                  playbackState = playbackState,
+                  translationState = translationState,
+                  player = player,
+                  onSelectChannel = { ch -> viewModel.selectChannel(ch) },
+                  onPrevChannel = viewModel::zapPreviousChannel,
+                  onNextChannel = viewModel::zapNextChannel,
+                  onToggleFavorite = viewModel::toggleFavorite,
+                  onUpdateChannelDetails = viewModel::updateChannelDetails,
+                  onDeleteChannel = viewModel::deleteChannel,
+                  onSelectCategory = viewModel::selectCategory,
+                  onSelectPlaylistFilter = viewModel::selectPlaylistFilter,
+                  onSearchQueryChange = viewModel::updateSearchQuery,
+                  onVoiceSearchClick = ::launchVoiceSearch,
+                  onOpenSettings = viewModel::openSettings,
+                  onOpenDiscovery = { showDiscoveryDialog = true },
+                  onOpenMultiView = { viewModel.openMultiView() },
+                  onStopHealthScan = viewModel::stopHealthScan,
+                  onDrawerOpenChange = viewModel::setFullscreenDrawerOpen,
+                  onTogglePlayPause = viewModel.playerManager::togglePlayPause,
+                  onStop = viewModel.playerManager::stopPlayback,
+                  onRetry = viewModel.playerManager::retryCurrentChannel,
+                  onCancelReconnect = viewModel.playerManager::cancelReconnect,
+                  onSeekFraction = viewModel.playerManager::seekToFraction,
+                  onSelectQuality = viewModel::selectQuality,
+                  onSelectAudioTrack = viewModel::selectAudioTrack,
+                  onSelectSubtitleTrack = viewModel::selectSubtitleTrack,
+                  onToggleMute = viewModel.playerManager::toggleMute,
+                  onSetMuted = viewModel.playerManager::setMuted,
+                  onToggleFullscreen = {
+                    if (isTvOrBoxDevice && uiState.isFullscreen) {
+                      viewModel.setFullscreenDrawerOpen(true)
+                    } else {
+                      viewModel.toggleFullscreen()
+                    }
+                  },
+                  onEnterPip = ::enterPipModeIfSupported,
+                  onCycleAspectRatio = viewModel::cycleAspectRatio,
+                  onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
+                  onUpdateTranslationSettings = viewModel::updateTranslationSettings,
+                  onRequestMicPermission = {
+                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                  },
+                  onTestTranslation = viewModel::testLiveTranslation,
+                )
+              }
             }
           }
 
@@ -507,6 +558,9 @@ class MainActivity : ComponentActivity() {
 
   // Crisp 1-Press Android TV / TV Box Remote Control Support
   override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    if (viewModel.multiViewState.value.isActive) {
+      return super.onKeyDown(keyCode, event)
+    }
     val state = viewModel.uiState.value
     val isFirstPress = (event?.repeatCount ?: 0) == 0
 
@@ -627,6 +681,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
+    viewModel.multiViewManager.resumeFromLifecycle()
     if (isFullscreenActive) {
       window.decorView.post {
         if (isFullscreenActive) hideSystemBarsImmersive()
@@ -704,7 +759,7 @@ class MainActivity : ComponentActivity() {
         }
       }
 
-      if (!state.showSettings && !state.isInPipMode && state.channels.isNotEmpty() && state.settings.autoRotateFullscreen) {
+      if (!viewModel.multiViewState.value.isActive && !state.showSettings && !state.isInPipMode && state.channels.isNotEmpty() && state.settings.autoRotateFullscreen) {
         when (newConfig.orientation) {
           Configuration.ORIENTATION_LANDSCAPE -> {
             if (!state.isFullscreen && activeOrientationLock != OrientationLock.PORTRAIT) {
@@ -742,6 +797,7 @@ class MainActivity : ComponentActivity() {
     val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
     if (!inPip) {
       viewModel.playerManager.pauseForLifecycle()
+      viewModel.multiViewManager.pauseForLifecycle()
     }
   }
 
