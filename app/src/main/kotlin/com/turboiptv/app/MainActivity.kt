@@ -35,6 +35,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
@@ -43,7 +44,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -332,11 +335,15 @@ class MainActivity : ComponentActivity() {
         }
 
         // Hardware/Gesture Back navigation:
+        // -1) Close Match Finder overlay first if open
         // 0) Close Multi-View channel picker or exit Multi-View back to 1-screen
         // 1) Close Fullscreen Drawer if open
         // 2) Close Settings if open (returning straight to Fullscreen on TV or if opened from Fullscreen)
         // 3) In Fullscreen: on TV/Box stay in Fullscreen (double-Back to exit); on Phone return to Portrait list!
-        BackHandler(enabled = multiViewState.isActive) {
+        BackHandler(enabled = showMatchFinderDialog) {
+          showMatchFinderDialog = false
+        }
+        BackHandler(enabled = !showMatchFinderDialog && multiViewState.isActive) {
           when {
             multiViewState.swapSourceSlotIndex != null -> viewModel.cancelMultiViewSwap()
             multiViewState.pickingForSlotIndex != null -> viewModel.closeMultiViewChannelPicker()
@@ -367,11 +374,18 @@ class MainActivity : ComponentActivity() {
           modifier = Modifier.fillMaxSize(),
           color = TurboBgDeep,
         ) {
+          @OptIn(ExperimentalComposeUiApi::class)
+          Box(modifier = Modifier.fillMaxSize()) {
           val activeScreenKey = when {
             multiViewState.isActive && !uiState.isInPipMode -> "multiview"
             uiState.showSettings && !uiState.isInPipMode -> "settings"
             else -> "main"
           }
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .focusProperties { canFocus = !showMatchFinderDialog },
+          ) {
           AnimatedContent(
             targetState = activeScreenKey,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -506,6 +520,7 @@ class MainActivity : ComponentActivity() {
               }
             }
           }
+          }
 
           if (showDiscoveryDialog) {
             val existingUrls = remember(uiState.channels) {
@@ -561,6 +576,7 @@ class MainActivity : ComponentActivity() {
               onSkipVersion = viewModel::skipCurrentUpdateVersion,
               onDismiss = viewModel::dismissUpdateDialog,
             )
+          }
           }
         }
       }

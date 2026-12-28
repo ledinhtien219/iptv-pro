@@ -306,7 +306,7 @@ fun SettingsScreen(
             )
             Spacer(Modifier.width(7.dp))
             Text(
-              text = "Tự tìm & thêm kho kênh IPTV miễn phí (Bóng đá, Phim...)",
+              text = "Kho kênh IPTV miễn phí (Bóng đá, TV...)",
               color = TurboCyanBright,
               fontSize = 13.sp,
               fontWeight = FontWeight.Bold,
@@ -360,7 +360,7 @@ fun SettingsScreen(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-              text = "Nạp lại danh sách mặc định tích hợp sẵn (416 kênh VN & Bóng đá)",
+              text = "Nạp lại danh sách mặc định (237 kênh sống)",
               color = TurboCyanBright,
               fontSize = 12.5.sp,
               fontWeight = FontWeight.SemiBold,

@@ -64,8 +64,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.turboiptv.app.data.FootballMatchFinderService
 import com.turboiptv.app.data.FreeEpgPreset
 import com.turboiptv.app.data.MatchChannelReasonType
@@ -117,29 +115,23 @@ fun MatchFinderDialog(
     runCatching { firstChipFocus.requestFocus() }
   }
 
-  Dialog(
-    onDismissRequest = onDismiss,
-    properties = DialogProperties(
-      usePlatformDefaultWidth = false,
-      decorFitsSystemWindows = false,
-    ),
+  // In-window full-bleed overlay so Landscape immersive mode stays 100% hidden (no clock/battery bar overlap)
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(Color(0xC2000000))
+      .clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = onDismiss,
+      )
+      .then(if (isLandscape) Modifier.displayCutoutPadding() else Modifier.statusBarsPadding().navigationBarsPadding())
+      .padding(
+        horizontal = if (isLandscape) 14.dp else 10.dp,
+        vertical = if (isLandscape) 8.dp else 16.dp,
+      ),
+    contentAlignment = Alignment.Center,
   ) {
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .background(Color(0xB8000000))
-        .clickable(
-          interactionSource = remember { MutableInteractionSource() },
-          indication = null,
-          onClick = onDismiss,
-        )
-        .then(if (isLandscape) Modifier.displayCutoutPadding() else Modifier.statusBarsPadding().navigationBarsPadding())
-        .padding(
-          horizontal = if (isLandscape) 14.dp else 10.dp,
-          vertical = if (isLandscape) 8.dp else 16.dp,
-        ),
-      contentAlignment = Alignment.Center,
-    ) {
       Column(
         verticalArrangement = Arrangement.spacedBy(if (isLandscape) 7.dp else 9.dp),
         modifier = Modifier
@@ -448,7 +440,6 @@ fun MatchFinderDialog(
         }
       }
     }
-  }
 }
 
 @Composable

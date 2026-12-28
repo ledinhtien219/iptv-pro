@@ -11,8 +11,8 @@ android {
     applicationId = "com.turboiptv.app"
     minSdk = 24
     targetSdk = 37
-    versionCode = 37
-    versionName = "2.17"
+    versionCode = 38
+    versionName = "2.18"
   }
 
   buildTypes {

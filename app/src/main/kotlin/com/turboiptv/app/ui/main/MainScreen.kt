@@ -936,25 +936,33 @@ private fun TurboTopBar(
   val menuInt = remember { MutableInteractionSource() }
   val menuFocused by menuInt.collectIsFocusedAsState()
 
+  val compactPhoneBar = !isTvCompact && sleepTimerRemainingSec > 0L
+
   Row(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
     modifier = Modifier
       .fillMaxWidth()
       .padding(
-        horizontal = if (isTvCompact) 2.dp else 16.dp,
+        horizontal = if (isTvCompact) 2.dp else 14.dp,
         vertical = if (isTvCompact) 4.dp else 10.dp,
       ),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      TurboLightningLogo(size = 28.dp)
-      Spacer(Modifier.width(8.dp))
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.weight(1f, fill = false),
+    ) {
+      TurboLightningLogo(size = if (compactPhoneBar) 24.dp else 28.dp)
+      Spacer(Modifier.width(if (compactPhoneBar) 6.dp else 8.dp))
       Text(
         text = "IPTV PRO",
         color = TurboTextPrimary,
-        fontSize = 21.sp,
+        fontSize = if (compactPhoneBar) 18.sp else 21.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.2).sp,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
       )
       if (isTvCompact) {
         Box(
@@ -970,9 +978,11 @@ private fun TurboTopBar(
       }
     }
 
+    Spacer(Modifier.width(6.dp))
+
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      horizontalArrangement = Arrangement.spacedBy(if (compactPhoneBar) 5.dp else 7.dp),
     ) {
       if (sleepTimerRemainingSec > 0L) {
         val timerInt = remember { MutableInteractionSource() }
@@ -1100,7 +1110,7 @@ private fun TurboTopBar(
             shape = RoundedCornerShape(10.dp),
           )
           .clickable(interactionSource = trInt, indication = null, onClick = onClickTranslation)
-          .padding(horizontal = 9.dp),
+          .padding(horizontal = if (compactPhoneBar) 8.dp else 9.dp),
       ) {
         Icon(
           imageVector = Icons.Rounded.Translate,
@@ -1108,12 +1118,15 @@ private fun TurboTopBar(
           tint = if (trFocused) TurboOnCyan else if (translationEnabled) TurboCyanBright else Color(0xFFDCE6F2),
           modifier = Modifier.size(16.dp),
         )
-        Text(
-          text = if (translationEnabled) "Dịch ON" else "Dịch",
-          color = if (trFocused) TurboOnCyan else if (translationEnabled) TurboCyanBright else Color(0xFFDCE6F2),
-          fontSize = 11.5.sp,
-          fontWeight = FontWeight.Bold,
-        )
+        if (!compactPhoneBar) {
+          Text(
+            text = if (translationEnabled) "Dịch ON" else "Dịch",
+            color = if (trFocused) TurboOnCyan else if (translationEnabled) TurboCyanBright else Color(0xFFDCE6F2),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+          )
+        }
       }
 
       if (isTvCompact) {
