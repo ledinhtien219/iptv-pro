@@ -167,6 +167,19 @@ object XmltvEpgParser {
     epgIndex: Map<String, List<EpgProgram>>,
     nowMs: Long = System.currentTimeMillis(),
   ): ChannelEpgStatus? {
+    val programs = programsForChannel(channel, epgIndex) ?: return null
+    val current = programs.firstOrNull { it.isActiveAt(nowMs) }
+    val next = programs.firstOrNull { it.startTimeMs >= (current?.endTimeMs ?: nowMs) }
+    return if (current != null || next != null) ChannelEpgStatus(current, next) else null
+  }
+
+  /**
+   * Returns all indexed EPG programs for [channel] (within the parsed time window).
+   */
+  fun programsForChannel(
+    channel: Channel,
+    epgIndex: Map<String, List<EpgProgram>>,
+  ): List<EpgProgram>? {
     if (epgIndex.isEmpty()) return null
     val candidates = buildList {
       channel.tvgId?.takeIf { it.isNotBlank() }?.let {
@@ -182,10 +195,43 @@ object XmltvEpgParser {
       add(normalizeKey(cleanName))
     }.distinct()
 
-    val programs = candidates.firstNotNullOfOrNull { epgIndex[it] } ?: return null
-    val current = programs.firstOrNull { it.isActiveAt(nowMs) }
-    val next = programs.firstOrNull { it.startTimeMs >= (current?.endTimeMs ?: nowMs) }
-    return if (current != null || next != null) ChannelEpgStatus(current, next) else null
+    return candidates.firstNotNullOfOrNull { epgIndex[it] }
+  }
+
+  /**
+   * Searches current and upcoming EPG program titles/descriptions of [channel] for any of [searchTerms].
+   * Prioritizes currently airing programs over upcoming ones.
+   */
+  fun findMatchingProgram(
+    channel: Channel,
+    epgIndex: Map<String, List<EpgProgram>>,
+    searchTerms: List<String>,
+    nowMs: Long = System.currentTimeMillis(),
+  ): EpgProgram? {
+    if (epgIndex.isEmpty() || searchTerms.isEmpty()) return null
+    val programs = programsForChannel(channel, epgIndex) ?: return null
+    val normalizedTerms = searchTerms
+      .map { it.trim().lowercase(Locale.ROOT) }
+      .filter { it.length >= 2 }
+      .distinct()
+    if (normalizedTerms.isEmpty()) return null
+
+    fun matches(prog: EpgProgram): Boolean {
+      val hay = "${prog.title} ${prog.description}".lowercase(Locale.ROOT)
+      return normalizedTerms.any { term ->
+        if (term.length <= 3) {
+          // Short team codes like "mu" or "mc" require word boundaries so we don't match "music"
+          Regex("""\b${Regex.escape(term)}\b""").containsMatchIn(hay)
+        } else {
+          hay.contains(term)
+        }
+      }
+    }
+
+    // Prefer a currently airing match first, then the earliest upcoming match
+    val activeMatch = programs.firstOrNull { it.isActiveAt(nowMs) && matches(it) }
+    if (activeMatch != null) return activeMatch
+    return programs.firstOrNull { it.endTimeMs >= nowMs && matches(it) }
   }
 
   fun normalizeKey(raw: String): String {

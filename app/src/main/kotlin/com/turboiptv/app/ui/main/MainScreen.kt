@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Translate
@@ -130,6 +131,7 @@ fun MainScreen(
   onVoiceSearchClick: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenDiscovery: () -> Unit,
+  onOpenMatchFinder: () -> Unit,
   onOpenMultiView: () -> Unit,
   onStopHealthScan: () -> Unit,
   onDrawerOpenChange: (Boolean) -> Unit,
@@ -195,6 +197,7 @@ fun MainScreen(
   val latestOnToggleFullscreen = rememberUpdatedState(onToggleFullscreen)
   val latestOnOpenSettings = rememberUpdatedState(onOpenSettings)
   val latestOnOpenDiscovery = rememberUpdatedState(onOpenDiscovery)
+  val latestOnOpenMatchFinder = rememberUpdatedState(onOpenMatchFinder)
   val latestOnOpenMultiView = rememberUpdatedState(onOpenMultiView)
   val latestOnVoiceSearchClick = rememberUpdatedState(onVoiceSearchClick)
   val latestOnEnterPip = rememberUpdatedState(onEnterPip)
@@ -247,6 +250,7 @@ fun MainScreen(
         onToggleFullscreen = { latestOnToggleFullscreen.value() },
         onOpenSettings = { latestOnOpenSettings.value() },
         onOpenDiscovery = { latestOnOpenDiscovery.value() },
+        onOpenMatchFinder = { latestOnOpenMatchFinder.value() },
         onOpenMultiView = { latestOnOpenMultiView.value() },
         onVoiceSearchClick = { latestOnVoiceSearchClick.value() },
         onEnterPip = { latestOnEnterPip.value() },
@@ -294,6 +298,7 @@ fun MainScreen(
           onClickSleepTimer = { showSleepTimerFromTopBar = true },
           onClickTranslation = { showTranslationFromTopBar = true },
           onClickDiscovery = onOpenDiscovery,
+          onClickMatchFinder = onOpenMatchFinder,
           onClickMultiView = onOpenMultiView,
           onVoiceSearchClick = onVoiceSearchClick,
           onOpenSettings = onOpenSettings,
@@ -542,6 +547,7 @@ fun MainScreen(
         onClickSleepTimer = { showSleepTimerFromTopBar = true },
         onClickTranslation = { showTranslationFromTopBar = true },
         onClickDiscovery = onOpenDiscovery,
+        onClickMatchFinder = onOpenMatchFinder,
         onClickMultiView = onOpenMultiView,
         onVoiceSearchClick = onVoiceSearchClick,
         onOpenSettings = onOpenSettings,
@@ -921,6 +927,7 @@ private fun TurboTopBar(
   onClickSleepTimer: () -> Unit,
   onClickTranslation: () -> Unit,
   onClickDiscovery: () -> Unit,
+  onClickMatchFinder: () -> Unit,
   onClickMultiView: () -> Unit,
   onVoiceSearchClick: () -> Unit,
   onOpenSettings: () -> Unit,
@@ -997,6 +1004,30 @@ private fun TurboTopBar(
             fontWeight = FontWeight.Bold,
           )
         }
+      }
+
+      // Match Finder (Tìm trận MU / bóng đá + soi 4 kênh) Quick Button
+      val mfInt = remember { MutableInteractionSource() }
+      val mfFocused by mfInt.collectIsFocusedAsState()
+      Box(
+        modifier = Modifier
+          .size(34.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(if (mfFocused) TurboCyan else Color(0xFF102A20))
+          .border(
+            width = if (mfFocused) 2.dp else 1.dp,
+            color = if (mfFocused) Color.White else Color(0xFF22C55E).copy(alpha = 0.65f),
+            shape = RoundedCornerShape(10.dp),
+          )
+          .clickable(interactionSource = mfInt, indication = null, onClick = onClickMatchFinder),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.SportsSoccer,
+          contentDescription = "Tìm trận đấu bóng đá",
+          tint = if (mfFocused) TurboOnCyan else Color(0xFF4ADE80),
+          modifier = Modifier.size(18.dp),
+        )
       }
 
       // Multi-View (2/3/4 Split Screen) Quick Button

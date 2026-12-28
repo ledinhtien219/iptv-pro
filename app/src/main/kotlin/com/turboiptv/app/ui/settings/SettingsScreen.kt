@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.turboiptv.app.BuildConfig
 import com.turboiptv.app.data.AppUpdateManager
 import com.turboiptv.app.data.AppUpdateUiState
+import com.turboiptv.app.data.FootballMatchFinderService
 import com.turboiptv.app.model.AbrLimit
 import com.turboiptv.app.model.HealthScanProgress
 import com.turboiptv.app.model.LiveTranslationState
@@ -1375,7 +1376,7 @@ private fun EpgUrlDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-          text = "Nhập link XMLTV (.xml hoặc .xml.gz) để hiển thị chương trình đang chiếu ngay dưới tên kênh.",
+          text = "Nhập link XMLTV (.xml hoặc .xml.gz) để hiển thị chương trình đang chiếu & tìm trận đấu theo lịch phát sóng.",
           color = TurboTextSecondary,
           fontSize = 12.5.sp,
         )
@@ -1388,6 +1389,44 @@ private fun EpgUrlDialog(
           colors = tfColors,
           modifier = Modifier.fillMaxWidth(),
         )
+        Text(
+          text = "Chọn nhanh nguồn EPG miễn phí:",
+          color = TurboCyanBright,
+          fontSize = 11.5.sp,
+          fontWeight = FontWeight.Bold,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          FootballMatchFinderService.FREE_EPG_PRESETS.forEach { preset ->
+            val selectedPreset = url.equals(preset.url, ignoreCase = true)
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (selectedPreset) Color(0xFF10303E) else Color(0xFF101824))
+                .border(
+                  width = 1.dp,
+                  color = if (selectedPreset) TurboCyanBright else Color(0xFF213146),
+                  shape = RoundedCornerShape(10.dp),
+                )
+                .clickable { url = preset.url }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+              Text(
+                text = preset.label,
+                color = if (selectedPreset) TurboCyanBright else TurboTextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+              )
+              Text(
+                text = preset.subtitle,
+                color = TurboTextSecondary,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
       }
     },
     confirmButton = {

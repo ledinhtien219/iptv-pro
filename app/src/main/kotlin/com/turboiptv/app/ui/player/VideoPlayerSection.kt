@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
@@ -200,6 +201,7 @@ fun VideoPlayerSection(
   onToggleFullscreen: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenDiscovery: () -> Unit,
+  onOpenMatchFinder: () -> Unit = {},
   onOpenMultiView: () -> Unit = {},
   onVoiceSearchClick: () -> Unit,
   onEnterPip: () -> Unit,
@@ -822,6 +824,17 @@ fun VideoPlayerSection(
           onClick = {
             interactionCounter++
             showTranslationDialog = true
+          },
+        )
+
+        // Match Finder (Tìm trận đấu bóng đá)
+        CompactOverlayChip(
+          icon = Icons.Rounded.SportsSoccer,
+          label = "Tìm trận",
+          highlighted = false,
+          onClick = {
+            controlsVisible = false
+            onOpenMatchFinder()
           },
         )
 

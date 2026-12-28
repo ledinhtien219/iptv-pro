@@ -7,6 +7,8 @@ import com.turboiptv.app.data.AppReleaseInfo
 import com.turboiptv.app.data.AppUpdateManager
 import com.turboiptv.app.data.AppUpdateUiState
 import com.turboiptv.app.data.DiscoveryCatalogItem
+import com.turboiptv.app.data.FootballMatchFinderService
+import com.turboiptv.app.data.FreeEpgPreset
 import com.turboiptv.app.data.ImportUrlResult
 import com.turboiptv.app.data.IptvDiscoveryService
 import com.turboiptv.app.data.IptvRepository
@@ -14,6 +16,7 @@ import com.turboiptv.app.data.M3uParser
 import com.turboiptv.app.data.UpdateCheckResult
 import com.turboiptv.app.data.VoiceChannelMatcher
 import com.turboiptv.app.data.XmltvEpgParser
+import com.turboiptv.app.ui.discovery.MatchFinderUiState
 import java.io.File
 import com.turboiptv.app.model.AbrLimit
 import com.turboiptv.app.model.AudioTrackOption
@@ -169,10 +172,16 @@ data class TurboUiState(
         else -> scopedChannels.filter { it.group.equals(selectedCategory, ignoreCase = true) }
       }
       if (q.isEmpty()) return base
+      val expandedEpgTerms = if (epgIndex.isNotEmpty()) {
+        FootballMatchFinderService.expandEpgSearchTerms(q)
+      } else {
+        emptyList()
+      }
       return base.filter { ch ->
         ch.name.lowercase().contains(q) ||
           ch.group.lowercase().contains(q) ||
-          ch.resolutionBadge.lowercase().contains(q)
+          ch.resolutionBadge.lowercase().contains(q) ||
+          (expandedEpgTerms.isNotEmpty() && XmltvEpgParser.findMatchingProgram(ch, epgIndex, expandedEpgTerms) != null)
       }
     }
 
@@ -207,6 +216,9 @@ data class DiscoveryUiState(
 class TurboIptvViewModel(application: Application) : AndroidViewModel(application) {
   private val repository = IptvRepository(application)
   private val discoveryService: IptvDiscoveryService by lazy { IptvDiscoveryService(repository.okHttpClient) }
+  private val matchFinderService: FootballMatchFinderService by lazy {
+    FootballMatchFinderService { repository.okHttpClient }
+  }
   val appUpdateManager: AppUpdateManager by lazy { AppUpdateManager(application) { repository.okHttpClient } }
   val playerManager = TurboPlayerManager(application, { repository.okHttpClient }, viewModelScope)
   val multiViewManager = MultiViewPlayerManager(
@@ -235,6 +247,9 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
   private val _discoveryState = MutableStateFlow(DiscoveryUiState())
   val discoveryState: StateFlow<DiscoveryUiState> = _discoveryState.asStateFlow()
 
+  private val _matchFinderState = MutableStateFlow(MatchFinderUiState())
+  val matchFinderState: StateFlow<MatchFinderUiState> = _matchFinderState.asStateFlow()
+
   private val _updateState = MutableStateFlow(AppUpdateUiState())
   val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
 
@@ -247,6 +262,7 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
   private var healthScanJob: Job? = null
   private var discoveryScanJob: Job? = null
   private var discoverySearchJob: Job? = null
+  private var matchFinderJob: Job? = null
   private var sleepTimerJob: Job? = null
   private var tvNumberZapJob: Job? = null
   private var updateCheckJob: Job? = null
@@ -662,6 +678,105 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
       savedSlotChannels = savedSlots,
     )
     _toastMessage.tryEmit("Đã mở chế độ ${targetLayout.title} • Chạm ô để chọn âm thanh")
+  }
+
+  fun openMultiViewWithChannels(channels: List<Channel>) {
+    val distinct = channels.distinctBy { it.streamUrl }.take(MultiViewPlayerManager.MAX_SLOTS)
+    if (distinct.isEmpty()) {
+      _toastMessage.tryEmit("Chưa có kênh ứng viên để mở")
+      return
+    }
+    if (distinct.size == 1) {
+      selectChannel(distinct.first())
+      _uiState.update { it.copy(isFullscreen = true, isFullscreenDrawerOpen = false) }
+      return
+    }
+    val state = _uiState.value
+    playerManager.stopPlayback()
+    _uiState.update {
+      it.copy(
+        showSettings = false,
+        isFullscreenDrawerOpen = false,
+      )
+    }
+    multiViewManager.updatePlaybackPreferences(
+      hardwareDecoding = state.settings.hardwareDecoding,
+      autoReconnect = state.settings.autoReconnect,
+    )
+    multiViewManager.enterWithCustomChannels(distinct)
+    _toastMessage.tryEmit("Đang soi ${distinct.size} kênh ứng viên cùng lúc • Chạm đúp ô để phóng to")
+  }
+
+  // =========================================================================
+  // FOOTBALL MATCH FINDER (TEAM SCHEDULE + EPG + CHANNEL MATCHING)
+  // =========================================================================
+
+  fun searchFootballMatch(rawQuery: String) {
+    val trimmed = rawQuery.trim()
+    if (trimmed.isBlank()) return
+    matchFinderJob?.cancel()
+    _matchFinderState.update {
+      it.copy(
+        query = trimmed,
+        isLoading = true,
+        errorMessage = null,
+      )
+    }
+    matchFinderJob = viewModelScope.launch {
+      val state = _uiState.value
+      val catalog = state.channels.ifEmpty { state.scopedChannels }
+      runCatching {
+        matchFinderService.findMatchAndChannels(
+          rawQuery = trimmed,
+          catalog = catalog,
+          epgIndex = state.epgIndex,
+        )
+      }.onSuccess { result ->
+        _matchFinderState.update {
+          it.copy(
+            isLoading = false,
+            result = result,
+            errorMessage = null,
+          )
+        }
+      }.onFailure { err ->
+        _matchFinderState.update {
+          it.copy(
+            isLoading = false,
+            errorMessage = "Lỗi tra lịch trận: ${err.localizedMessage ?: "Không có kết nối mạng"}",
+          )
+        }
+      }
+    }
+  }
+
+  fun selectMatchFinderFixture(index: Int) {
+    val cur = _matchFinderState.value.result ?: return
+    val fixture = cur.fixtures.getOrNull(index) ?: return
+    val state = _uiState.value
+    val preset = FootballMatchFinderService.resolveKnownTeam(cur.query)
+    val aliases = FootballMatchFinderService.expandEpgSearchTerms(cur.query)
+    val rescored = FootballMatchFinderService.matchChannelsInCatalog(
+      teamName = cur.teamName,
+      aliases = aliases,
+      clubKeywords = preset?.clubChannelKeywords.orEmpty(),
+      fixture = fixture,
+      catalog = state.channels.ifEmpty { state.scopedChannels },
+      epgIndex = state.epgIndex,
+    )
+    _matchFinderState.update {
+      it.copy(
+        result = cur.copy(
+          selectedFixtureIndex = index,
+          candidates = rescored,
+        ),
+      )
+    }
+  }
+
+  fun loadFreeEpgPreset(preset: FreeEpgPreset) {
+    _toastMessage.tryEmit("Đang nạp ${preset.label}...")
+    loadEpgFromUrl(preset.url, silent = false)
   }
 
   fun setMultiViewLayout(layout: MultiViewLayout) {
@@ -1516,6 +1631,22 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
           )
         }
         if (!silent) _toastMessage.tryEmit("Đã tải lịch EPG ($totalPrograms chương trình)")
+        // Refresh active Match Finder ranking immediately with newly loaded EPG data
+        val mfCur = _matchFinderState.value.result
+        if (mfCur != null) {
+          val stateNow = _uiState.value
+          val preset = FootballMatchFinderService.resolveKnownTeam(mfCur.query)
+          val aliases = FootballMatchFinderService.expandEpgSearchTerms(mfCur.query)
+          val rescored = FootballMatchFinderService.matchChannelsInCatalog(
+            teamName = mfCur.teamName,
+            aliases = aliases,
+            clubKeywords = preset?.clubChannelKeywords.orEmpty(),
+            fixture = mfCur.fixtures.getOrNull(mfCur.selectedFixtureIndex),
+            catalog = stateNow.channels.ifEmpty { stateNow.scopedChannels },
+            epgIndex = index,
+          )
+          _matchFinderState.update { it.copy(result = mfCur.copy(candidates = rescored)) }
+        }
       }.onFailure { err ->
         _uiState.update { it.copy(isLoadingEpg = false) }
         if (!silent) _toastMessage.tryEmit("Không tải được EPG: ${err.localizedMessage}")

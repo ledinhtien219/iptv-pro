@@ -256,6 +256,64 @@ class MultiViewPlayerManager(
     notifySlotsPersisted()
   }
 
+  /**
+   * Launches Multi-View directly with a specific list of 2..4 candidate channels (e.g. from Match Finder
+   * "Soi 4 kênh cùng lúc") without requiring manual slot assignment.
+   */
+  fun enterWithCustomChannels(channels: List<Channel>) {
+    val distinct = channels.distinctBy { it.streamUrl }.take(MAX_SLOTS)
+    if (distinct.size < 2) return
+    val targetLayout = when (distinct.size) {
+      2 -> MultiViewLayout.SPLIT_2
+      3 -> MultiViewLayout.SPLIT_3
+      else -> MultiViewLayout.SPLIT_4
+    }
+
+    pausedByLifecycle = false
+    for (idx in 0 until MAX_SLOTS) {
+      releaseSlotPlayer(idx, resetFlags = true)
+    }
+
+    _state.update { cur ->
+      cur.copy(
+        layout = targetLayout,
+        activeAudioSlotIndex = 0,
+        isAllMuted = false,
+        pickingForSlotIndex = null,
+        swapSourceSlotIndex = null,
+        slots = List(MAX_SLOTS) { idx ->
+          val ch = distinct.getOrNull(idx)
+          MultiViewSlotState(
+            index = idx,
+            channel = ch,
+            isBuffering = ch != null,
+          )
+        },
+      )
+    }
+
+    distinct.forEachIndexed { idx, ch ->
+      cancelSlotJobs(idx)
+      val delayMs = idx * STAGGER_LAUNCH_STEP_MS
+      if (delayMs == 0L) {
+        playChannelInSlot(idx, ch)
+      } else {
+        slotLaunchJobs[idx] = scope.launch {
+          delay(delayMs)
+          val stateNow = _state.value
+          val stillTarget = stateNow.isActive &&
+            idx < stateNow.layout.slotCount &&
+            stateNow.slots.getOrNull(idx)?.channel?.id == ch.id
+          if (stillTarget && !pausedByLifecycle) {
+            playChannelInSlot(idx, ch)
+          }
+        }
+      }
+    }
+    applyAudioVolumes()
+    publishPlayerList()
+  }
+
   fun setSlotChannel(slotIndex: Int, channel: Channel) {
     if (slotIndex !in 0 until MAX_SLOTS) return
     cancelSlotJobs(slotIndex)

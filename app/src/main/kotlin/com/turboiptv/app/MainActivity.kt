@@ -50,6 +50,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.turboiptv.app.ui.TurboIptvViewModel
 import com.turboiptv.app.ui.discovery.IptvDiscoveryDialog
+import com.turboiptv.app.ui.discovery.MatchFinderDialog
 import com.turboiptv.app.ui.main.MainScreen
 import com.turboiptv.app.ui.player.MultiViewScreen
 import com.turboiptv.app.ui.settings.AppUpdateDialog
@@ -145,11 +146,13 @@ class MainActivity : ComponentActivity() {
         val playbackState by viewModel.playbackState.collectAsState()
         val translationState by viewModel.translationState.collectAsState()
         val discoveryState by viewModel.discoveryState.collectAsState()
+        val matchFinderState by viewModel.matchFinderState.collectAsState()
         val updateState by viewModel.updateState.collectAsState()
         val multiViewState by viewModel.multiViewState.collectAsState()
         val multiViewPlayers by viewModel.multiViewPlayers.collectAsState()
         val player by viewModel.playerManager.playerFlow.collectAsState()
         var showDiscoveryDialog by remember { mutableStateOf(false) }
+        var showMatchFinderDialog by remember { mutableStateOf(false) }
 
         // Microphone permission launcher for live speech translation fallback (Android <= 12 or Mic mode)
         val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
@@ -470,6 +473,7 @@ class MainActivity : ComponentActivity() {
                   onVoiceSearchClick = ::launchVoiceSearch,
                   onOpenSettings = viewModel::openSettings,
                   onOpenDiscovery = { showDiscoveryDialog = true },
+                  onOpenMatchFinder = { showMatchFinderDialog = true },
                   onOpenMultiView = { viewModel.openMultiView() },
                   onStopHealthScan = viewModel::stopHealthScan,
                   onDrawerOpenChange = viewModel::setFullscreenDrawerOpen,
@@ -523,6 +527,27 @@ class MainActivity : ComponentActivity() {
               },
               onAddAllDisplayed = viewModel::addAllDiscoveredChannels,
               onDismiss = { showDiscoveryDialog = false },
+            )
+          }
+
+          if (showMatchFinderDialog && !uiState.isInPipMode) {
+            MatchFinderDialog(
+              state = matchFinderState,
+              epgProgramCount = uiState.epgProgramCount,
+              isLoadingEpg = uiState.isLoadingEpg,
+              onSearchTeam = viewModel::searchFootballMatch,
+              onSelectFixtureIndex = viewModel::selectMatchFinderFixture,
+              onPlayChannel = { ch ->
+                showMatchFinderDialog = false
+                viewModel.selectChannel(ch)
+                viewModel.setFullscreen(true)
+              },
+              onOpenMultiViewScan = { candidates ->
+                showMatchFinderDialog = false
+                viewModel.openMultiViewWithChannels(candidates)
+              },
+              onLoadEpgPreset = viewModel::loadFreeEpgPreset,
+              onDismiss = { showMatchFinderDialog = false },
             )
           }
 
