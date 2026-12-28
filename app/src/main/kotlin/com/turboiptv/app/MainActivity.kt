@@ -5,11 +5,13 @@ import android.app.PictureInPictureParams
 import android.app.SearchManager
 import android.app.UiModeManager
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -76,14 +78,7 @@ class MainActivity : ComponentActivity() {
   private var orientationLockAppliedAtMs: Long = 0L
   private var orientationEventListener: OrientationEventListener? = null
 
-  private val isTvOrBoxDevice: Boolean by lazy {
-    val uiModeManager = getSystemService(UI_MODE_SERVICE) as? UiModeManager
-    val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
-    val noTouchscreen = !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
-    val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-    val hasTelephony = packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
-    val smallestWidthDp = resources.configuration.smallestScreenWidthDp
-    // Only consider naturalLandscape heuristic for large-screen non-phone HDMI boxes (never phones!)
+  private val isNaturalLandscapeDisplay: Boolean by lazy {
     val metrics = resources.displayMetrics
     @Suppress("DEPRECATION")
     val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -91,13 +86,53 @@ class MainActivity : ComponentActivity() {
     } else {
       windowManager.defaultDisplay.rotation
     }
-    val naturalLandscape = if (rotation == AndroidSurface.ROTATION_0 || rotation == AndroidSurface.ROTATION_180) {
+    if (rotation == AndroidSurface.ROTATION_0 || rotation == AndroidSurface.ROTATION_180) {
       metrics.widthPixels > metrics.heightPixels
     } else {
       metrics.heightPixels > metrics.widthPixels
     }
-    val isGenericHdmiBox = !hasTelephony && smallestWidthDp >= 600 && naturalLandscape
-    isTvUiMode || noTouchscreen || hasLeanback || isGenericHdmiBox
+  }
+
+  private val hasPhysicalBattery: Boolean by lazy {
+    runCatching {
+      val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+      batteryIntent?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ?: true
+    }.getOrDefault(true)
+  }
+
+  /**
+   * True on Android TV, Google TV, HDMI TV Boxes (Amlogic/Rockchip/Allwinner/FPT/Mi Box/TX3/X96)
+   * and CarPlay / Android Auto AI Boxes (Zestech, Vietmap, Carlinkit...) — NEVER true on regular phones!
+   */
+  private val isLandscapeBoxDevice: Boolean by lazy {
+    val uiModeManager = getSystemService(UI_MODE_SERVICE) as? UiModeManager
+    val modeType = uiModeManager?.currentModeType ?: Configuration.UI_MODE_TYPE_NORMAL
+    val isTvUiMode = modeType == Configuration.UI_MODE_TYPE_TELEVISION
+    val isCarUiMode = modeType == Configuration.UI_MODE_TYPE_CAR
+    val noTouchscreen = !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    val hasTelephony = packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+    val smallestWidthDp = resources.configuration.smallestScreenWidthDp
+    val isBatteryLessLandscapeBox = !hasPhysicalBattery && isNaturalLandscapeDisplay
+    val isGenericHdmiBox = !hasTelephony && smallestWidthDp >= 600 && isNaturalLandscapeDisplay
+    isTvUiMode || isCarUiMode || noTouchscreen || hasLeanback || isBatteryLessLandscapeBox || isGenericHdmiBox
+  }
+
+  /**
+   * Remote-first TV / TV Box (auto-enters pure fullscreen and uses TV remote double-Back to exit).
+   * Car Android Boxes with touchscreen stay Landscape by default via [isLandscapeBoxDevice] while still
+   * letting drivers tap to exit fullscreen into the 2-column horizontal dashboard.
+   */
+  private val isTvOrBoxDevice: Boolean by lazy {
+    val uiModeManager = getSystemService(UI_MODE_SERVICE) as? UiModeManager
+    val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    val noTouchscreen = !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    val hasTelephony = packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+    val smallestWidthDp = resources.configuration.smallestScreenWidthDp
+    val isBatteryLessTvBox = !hasPhysicalBattery && !hasTelephony && isNaturalLandscapeDisplay
+    val isGenericHdmiBox = !hasTelephony && smallestWidthDp >= 600 && isNaturalLandscapeDisplay
+    isTvUiMode || noTouchscreen || hasLeanback || isBatteryLessTvBox || isGenericHdmiBox
   }
 
   private fun isSystemAutoRotateEnabled(): Boolean {
@@ -107,7 +142,7 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun setupPhoneOrientationListener() {
-    if (isTvOrBoxDevice) return
+    if (isLandscapeBoxDevice) return
     orientationEventListener = object : OrientationEventListener(this) {
       override fun onOrientationChanged(orientation: Int) {
         if (orientation == ORIENTATION_UNKNOWN) return
@@ -140,6 +175,10 @@ class MainActivity : ComponentActivity() {
     )
     WindowCompat.setDecorFitsSystemWindows(window, false)
     configureDisplayCutoutMode()
+    // Default immediately to Landscape on Android TV, TV Box & Car Android Box from frame 1!
+    if (isLandscapeBoxDevice) {
+      requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
     setupPhoneOrientationListener()
     handleIncomingIntent(intent)
 
@@ -291,7 +330,9 @@ class MainActivity : ComponentActivity() {
           if (multiViewState.isActive && !uiState.isInPipMode) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             configureDisplayCutoutMode()
-            if (!isTvOrBoxDevice) {
+            if (isLandscapeBoxDevice) {
+              requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
               activeOrientationLock = OrientationLock.NONE
               requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
@@ -312,7 +353,7 @@ class MainActivity : ComponentActivity() {
         val isLandscapeNow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         LaunchedEffect(multiViewState.isActive, isLandscapeNow, uiState.isInPipMode) {
           if (multiViewState.isActive && !uiState.isInPipMode) {
-            val multiViewImmersive = isLandscapeNow || isTvOrBoxDevice
+            val multiViewImmersive = isLandscapeNow || isLandscapeBoxDevice
             isFullscreenActive = multiViewImmersive
             configureDisplayCutoutMode()
             if (multiViewImmersive) {
@@ -846,7 +887,7 @@ class MainActivity : ComponentActivity() {
 
     // Smooth YouTube-style physical rotation sync on Phones (Portrait <-> Landscape Fullscreen)
     val state = viewModel.uiState.value
-    val isPhoneDevice = !isTvOrBoxDevice && newConfig.smallestScreenWidthDp < 600
+    val isPhoneDevice = !isLandscapeBoxDevice && newConfig.smallestScreenWidthDp < 600
     if (isPhoneDevice) {
       if (!viewModel.multiViewState.value.isActive && !state.showSettings && !state.isInPipMode && state.channels.isNotEmpty() && state.settings.autoRotateFullscreen) {
         when (newConfig.orientation) {
@@ -949,8 +990,12 @@ class MainActivity : ComponentActivity() {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     configureDisplayCutoutMode()
 
-    val isPhoneDevice = !isTvOrBoxDevice && resources.configuration.smallestScreenWidthDp < 600
+    val isPhoneDevice = !isLandscapeBoxDevice && resources.configuration.smallestScreenWidthDp < 600
     val currentOrientation = resources.configuration.orientation
+
+    if (isLandscapeBoxDevice) {
+      requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
 
     if (fullscreen) {
       window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
