@@ -279,30 +279,18 @@ class MainActivity : ComponentActivity() {
           }
         }
 
-        // Apply true edge-to-edge immersive fullscreen hiding notification/status & nav bars
-        val isLandscapeNow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // Apply fullscreen mode & YouTube-style orientation lock ONLY on mode changes
+        // (NEVER key on isLandscapeNow here, or rotating to Portrait immediately wipes the Portrait lock!)
         LaunchedEffect(
           uiState.isFullscreen,
           uiState.showSettings,
           uiState.settings.autoRotateFullscreen,
           uiState.isInPipMode,
           multiViewState.isActive,
-          isLandscapeNow,
         ) {
           if (multiViewState.isActive && !uiState.isInPipMode) {
-            // Multi-View goes true edge-to-edge immersive in Landscape / TV and keeps free Portrait <-> Landscape rotation
-            val multiViewImmersive = isLandscapeNow || isTvOrBoxDevice
-            isFullscreenActive = multiViewImmersive
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             configureDisplayCutoutMode()
-            if (multiViewImmersive) {
-              hideSystemBarsImmersive()
-              window.decorView.post {
-                if (isFullscreenActive) hideSystemBarsImmersive()
-              }
-            } else {
-              showSystemBars()
-            }
             if (!isTvOrBoxDevice) {
               activeOrientationLock = OrientationLock.NONE
               requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -316,6 +304,24 @@ class MainActivity : ComponentActivity() {
                 autoRotateLandscape = uiState.settings.autoRotateFullscreen,
                 isSettingsOpen = uiState.showSettings,
               )
+            }
+          }
+        }
+
+        // Dedicated immersive bar sync for Multi-View Portrait <-> Landscape rotation (never touches orientation lock)
+        val isLandscapeNow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        LaunchedEffect(multiViewState.isActive, isLandscapeNow, uiState.isInPipMode) {
+          if (multiViewState.isActive && !uiState.isInPipMode) {
+            val multiViewImmersive = isLandscapeNow || isTvOrBoxDevice
+            isFullscreenActive = multiViewImmersive
+            configureDisplayCutoutMode()
+            if (multiViewImmersive) {
+              hideSystemBarsImmersive()
+              window.decorView.post {
+                if (isFullscreenActive) hideSystemBarsImmersive()
+              }
+            } else {
+              showSystemBars()
             }
           }
         }
@@ -347,7 +353,12 @@ class MainActivity : ComponentActivity() {
           when {
             multiViewState.swapSourceSlotIndex != null -> viewModel.cancelMultiViewSwap()
             multiViewState.pickingForSlotIndex != null -> viewModel.closeMultiViewChannelPicker()
-            else -> viewModel.exitMultiView()
+            else -> {
+              if (!isTvOrBoxDevice && resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
+                viewModel.setFullscreen(false)
+              }
+              viewModel.exitMultiView()
+            }
           }
         }
         BackHandler(enabled = !multiViewState.isActive && uiState.isFullscreenDrawerOpen) {
@@ -411,7 +422,12 @@ class MainActivity : ComponentActivity() {
                   onCancelSwap = viewModel::cancelMultiViewSwap,
                   onPromoteSlotToFullscreen = viewModel::promoteMultiViewSlotToFullscreen,
                   onRetrySlot = viewModel::retryMultiViewSlot,
-                  onExitMultiView = viewModel::exitMultiView,
+                  onExitMultiView = {
+                    if (!isTvOrBoxDevice && resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
+                      viewModel.setFullscreen(false)
+                    }
+                    viewModel.exitMultiView()
+                  },
                 )
               }
 
@@ -832,25 +848,6 @@ class MainActivity : ComponentActivity() {
     val state = viewModel.uiState.value
     val isPhoneDevice = !isTvOrBoxDevice && newConfig.smallestScreenWidthDp < 600
     if (isPhoneDevice) {
-      // If we snapped back to Portrait after exiting fullscreen and system user_rotation is Portrait,
-      // release the lock so subsequent manual or sensor rotations to Landscape work immediately!
-      if (activeOrientationLock == OrientationLock.PORTRAIT && newConfig.orientation == Configuration.ORIENTATION_PORTRAIT) {
-        val sysUserRot = runCatching {
-          Settings.System.getInt(contentResolver, Settings.System.USER_ROTATION, AndroidSurface.ROTATION_0)
-        }.getOrDefault(AndroidSurface.ROTATION_0)
-        val userRotIsPortrait = sysUserRot == AndroidSurface.ROTATION_0 || sysUserRot == AndroidSurface.ROTATION_180
-        if (!isSystemAutoRotateEnabled() && userRotIsPortrait) {
-          window.decorView.postDelayed({
-            if (activeOrientationLock == OrientationLock.PORTRAIT &&
-              resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-            ) {
-              activeOrientationLock = OrientationLock.NONE
-              requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
-          }, 350L)
-        }
-      }
-
       if (!viewModel.multiViewState.value.isActive && !state.showSettings && !state.isInPipMode && state.channels.isNotEmpty() && state.settings.autoRotateFullscreen) {
         when (newConfig.orientation) {
           Configuration.ORIENTATION_LANDSCAPE -> {
@@ -978,12 +975,13 @@ class MainActivity : ComponentActivity() {
       window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
       showSystemBars()
       if (isPhoneDevice) {
-        if (autoRotateLandscape && !isSettingsOpen && currentOrientation == Configuration.ORIENTATION_LANDSCAPE) {
-          // User tapped Back / Exit Fullscreen while in Landscape: cleanly return phone to Portrait!
+        if (!isSettingsOpen && currentOrientation == Configuration.ORIENTATION_LANDSCAPE) {
+          // User tapped Back / Exit Fullscreen while in Landscape: ALWAYS cleanly return phone to Portrait
+          // and hold Portrait until the user physically turns upright (OrientationEventListener) or taps Fullscreen!
           activeOrientationLock = OrientationLock.PORTRAIT
           orientationLockAppliedAtMs = System.currentTimeMillis()
           requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        } else {
+        } else if (activeOrientationLock != OrientationLock.PORTRAIT) {
           activeOrientationLock = OrientationLock.NONE
           requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
