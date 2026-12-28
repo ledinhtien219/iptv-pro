@@ -1,6 +1,12 @@
 package com.turboiptv.app.ui
 
 import android.app.Application
+import android.app.UiModeManager
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.BatteryManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.turboiptv.app.data.AppReleaseInfo
@@ -69,7 +75,7 @@ data class TurboUiState(
   val selectedCategory: String = CATEGORY_ALL,
   val searchQuery: String = "",
   val settings: PlayerSettings = PlayerSettings(),
-  val isFullscreen: Boolean = true,
+  val isFullscreen: Boolean = false,
   val isFullscreenDrawerOpen: Boolean = false,
   val isInPipMode: Boolean = false,
   val showSettings: Boolean = false,
@@ -236,7 +242,9 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
     onDuckAudio = { ducked -> playerManager.setAudioDucked(ducked) },
   )
 
-  private val _uiState = MutableStateFlow(TurboUiState())
+  private val startInFullscreenByDefault: Boolean = detectTvOrBoxDevice(application)
+
+  private val _uiState = MutableStateFlow(TurboUiState(isFullscreen = startInFullscreenByDefault))
   val uiState: StateFlow<TurboUiState> = _uiState.asStateFlow()
 
   val playbackState: StateFlow<PlayerPlaybackState> = playerManager.playbackState
@@ -307,9 +315,9 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
             channels = listOf(quickChannel),
             selectedChannelId = quickChannel.id,
             settings = settings,
-            isFullscreen = true,
+            isFullscreen = startInFullscreenByDefault,
             isInitialLoading = false,
-            channelZapBannerTick = it.channelZapBannerTick + 1,
+            channelZapBannerTick = if (startInFullscreenByDefault) it.channelZapBannerTick + 1 else it.channelZapBannerTick,
           )
         }
         translationCoordinator.onChannelChanged(quickChannel.name, quickChannel.group, quickChannel.playlistId)
@@ -383,9 +391,9 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
           playlists = playlists,
           selectedChannelId = initialChannel?.id,
           settings = activeSettings,
-          isFullscreen = initialChannel != null,
+          isFullscreen = startInFullscreenByDefault && initialChannel != null,
           isInitialLoading = false,
-          channelZapBannerTick = if (initialChannel != null && initialChannel.id != alreadyStartedChannelId) {
+          channelZapBannerTick = if (startInFullscreenByDefault && initialChannel != null && initialChannel.id != alreadyStartedChannelId) {
             it.channelZapBannerTick + 1
           } else {
             it.channelZapBannerTick
@@ -1920,6 +1928,27 @@ class TurboIptvViewModel(application: Application) : AndroidViewModel(applicatio
     return playlists
       .map { it.copy(channelCount = counts[it.id] ?: 0) }
       .filter { it.channelCount > 0 || !it.url.isNullOrBlank() }
+  }
+
+  private fun detectTvOrBoxDevice(app: Application): Boolean {
+    val uiModeManager = app.getSystemService(Application.UI_MODE_SERVICE) as? UiModeManager
+    val modeType = uiModeManager?.currentModeType ?: Configuration.UI_MODE_TYPE_NORMAL
+    val isTvUiMode = modeType == Configuration.UI_MODE_TYPE_TELEVISION
+    val isCarUiMode = modeType == Configuration.UI_MODE_TYPE_CAR
+    val pm = app.packageManager
+    val noTouchscreen = !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    val hasLeanback = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    val hasTelephony = pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+    val config = app.resources.configuration
+    val metrics = app.resources.displayMetrics
+    val isWideScreen = metrics.widthPixels > metrics.heightPixels
+    val hasBattery = runCatching {
+      val intent = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+      intent?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ?: true
+    }.getOrDefault(true)
+    val isGenericBox = !hasTelephony && config.smallestScreenWidthDp >= 600 && isWideScreen
+    val isBatteryLessBox = !hasBattery && isWideScreen
+    return isTvUiMode || isCarUiMode || noTouchscreen || hasLeanback || isGenericBox || isBatteryLessBox
   }
 
   override fun onCleared() {

@@ -19,8 +19,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -109,6 +111,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -725,7 +728,10 @@ fun VideoPlayerSection(
       }
     }
 
-    // Fullscreen Top Bar (only in fullscreen when controls visible & unlocked)
+    // Fullscreen Top Bar (adaptive: single-line on Landscape/TV, clean 2-row on narrow Portrait Fullscreen!)
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isCompactFullscreen = screenWidthDp < 600
+
     AnimatedVisibility(
       visible = isFullscreen && controlsVisible && !isLocked && !drawerOpen,
       enter = fadeIn(),
@@ -734,190 +740,363 @@ fun VideoPlayerSection(
         .align(Alignment.TopCenter)
         .fillMaxWidth(),
     ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .background(
-            Brush.verticalGradient(
-              colors = listOf(Color(0xD9000000), Color.Transparent),
-            ),
-          )
-          .displayCutoutPadding()
-          .padding(horizontal = 20.dp, vertical = 12.dp),
-      ) {
-        IconButton(
-          onClick = onToggleFullscreen,
-          modifier = Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(Color(0x77121A24)),
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = "Thoát toàn màn hình",
-            tint = Color.White,
-            modifier = Modifier.size(20.dp),
-          )
+      val translateChipLabel = if (translationSettings.enabled) {
+        when (translationSettings.engine) {
+          com.turboiptv.app.model.TranslationEngine.STANDARD -> "Dịch ON"
+          com.turboiptv.app.model.TranslationEngine.GEMINI_LIVE -> "Gemini AI"
+          com.turboiptv.app.model.TranslationEngine.GROQ_WHISPER -> "Groq AI"
         }
+      } else {
+        "Dịch"
+      }
 
-        Column(modifier = Modifier.weight(1f)) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-              text = channel?.name ?: "IPTV PRO",
-              color = Color.White,
-              fontSize = 15.5.sp,
-              fontWeight = FontWeight.Bold,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f, fill = false),
+      if (isCompactFullscreen) {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(
+              Brush.verticalGradient(
+                colors = listOf(Color(0xE0000000), Color(0x99000000), Color.Transparent),
+              ),
             )
-            if (channel?.isLive == true) {
-              Box(
-                modifier = Modifier
-                  .padding(start = 8.dp)
-                  .clip(RoundedCornerShape(5.dp))
-                  .background(TurboLiveRed)
-                  .padding(horizontal = 6.dp, vertical = 2.dp),
-              ) {
-                Text("LIVE", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+            .displayCutoutPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            IconButton(
+              onClick = onToggleFullscreen,
+              modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Color(0x77121A24)),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Thoát toàn màn hình",
+                tint = Color.White,
+                modifier = Modifier.size(19.dp),
+              )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                  text = channel?.name ?: "IPTV PRO",
+                  color = Color.White,
+                  fontSize = 14.5.sp,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false),
+                )
+                if (channel?.isLive == true) {
+                  Box(
+                    modifier = Modifier
+                      .padding(start = 6.dp)
+                      .clip(RoundedCornerShape(5.dp))
+                      .background(TurboLiveRed)
+                      .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                  ) {
+                    Text("LIVE", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                  }
+                }
+              }
+              channelEpg?.current?.let { nowProg ->
+                Text(
+                  text = "${nowProg.timeRangeText()} • ${nowProg.title}",
+                  color = TurboCyanBright,
+                  fontSize = 10.5.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
               }
             }
+            CompactOverlayChip(
+              icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
+              label = "Kênh",
+              highlighted = true,
+              onClick = {
+                controlsVisible = false
+                onDrawerOpenChange(true)
+              },
+            )
+            CompactOverlayChip(
+              icon = Icons.Rounded.Settings,
+              label = null,
+              highlighted = false,
+              onClick = {
+                controlsVisible = false
+                onOpenSettings()
+              },
+            )
           }
-          channelEpg?.current?.let { nowProg ->
-            Text(
-              text = "${nowProg.timeRangeText()} • ${nowProg.title}",
-              color = TurboCyanBright,
-              fontSize = 11.sp,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+          ) {
+            CompactOverlayChip(
+              icon = Icons.Rounded.Translate,
+              label = translateChipLabel,
+              highlighted = translationSettings.enabled,
+              onClick = {
+                interactionCounter++
+                showTranslationDialog = true
+              },
+            )
+            CompactOverlayChip(
+              icon = Icons.Rounded.SportsSoccer,
+              label = "Tìm trận",
+              highlighted = false,
+              onClick = {
+                controlsVisible = false
+                onOpenMatchFinder()
+              },
+            )
+            CompactOverlayChip(
+              icon = Icons.Rounded.GridView,
+              label = "Chia MH",
+              highlighted = false,
+              onClick = {
+                controlsVisible = false
+                onOpenMultiView()
+              },
+            )
+            CompactOverlayChip(
+              icon = Icons.Rounded.AspectRatio,
+              label = aspectRatio.label,
+              highlighted = false,
+              onClick = {
+                interactionCounter++
+                onCycleAspectRatio()
+              },
+            )
+            CompactOverlayChip(
+              icon = Icons.Rounded.Bedtime,
+              label = if (sleepTimerRemainingSec > 0L) formatCountdown(sleepTimerRemainingSec) else null,
+              highlighted = sleepTimerRemainingSec > 0L,
+              onClick = {
+                interactionCounter++
+                showSleepTimerDialog = true
+              },
+            )
+            CompactOverlayChip(
+              icon = Icons.Rounded.ClosedCaption,
+              label = null,
+              highlighted = playbackState.selectedSubtitleTrackId != "off",
+              onClick = {
+                interactionCounter++
+                showTrackDialog = true
+              },
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              CompactOverlayChip(
+                icon = Icons.Rounded.PictureInPictureAlt,
+                label = null,
+                highlighted = false,
+                onClick = {
+                  controlsVisible = false
+                  onEnterPip()
+                },
+              )
+            }
+            CompactOverlayChip(
+              icon = Icons.Rounded.LockOpen,
+              label = null,
+              highlighted = false,
+              onClick = {
+                isLocked = true
+                controlsVisible = false
+                lockHintVisible = true
+                interactionCounter++
+              },
             )
           }
         }
-
-        // Sleep Timer
-        CompactOverlayChip(
-          icon = Icons.Rounded.Bedtime,
-          label = if (sleepTimerRemainingSec > 0L) formatCountdown(sleepTimerRemainingSec) else null,
-          highlighted = sleepTimerRemainingSec > 0L,
-          onClick = {
-            interactionCounter++
-            showSleepTimerDialog = true
-          },
-        )
-
-        // Live Foreign-Channel Translation (Voice + Subtitles + AI Engine badge)
-        val translateChipLabel = if (translationSettings.enabled) {
-          when (translationSettings.engine) {
-            com.turboiptv.app.model.TranslationEngine.STANDARD -> "Dịch ON"
-            com.turboiptv.app.model.TranslationEngine.GEMINI_LIVE -> "Gemini AI"
-            com.turboiptv.app.model.TranslationEngine.GROQ_WHISPER -> "Groq AI"
+      } else {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(
+              Brush.verticalGradient(
+                colors = listOf(Color(0xD9000000), Color.Transparent),
+              ),
+            )
+            .displayCutoutPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        ) {
+          IconButton(
+            onClick = onToggleFullscreen,
+            modifier = Modifier
+              .size(36.dp)
+              .clip(CircleShape)
+              .background(Color(0x77121A24)),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+              contentDescription = "Thoát toàn màn hình",
+              tint = Color.White,
+              modifier = Modifier.size(20.dp),
+            )
           }
-        } else {
-          "Dịch"
-        }
-        CompactOverlayChip(
-          icon = Icons.Rounded.Translate,
-          label = translateChipLabel,
-          highlighted = translationSettings.enabled,
-          onClick = {
-            interactionCounter++
-            showTranslationDialog = true
-          },
-        )
 
-        // Match Finder (Tìm trận đấu bóng đá)
-        CompactOverlayChip(
-          icon = Icons.Rounded.SportsSoccer,
-          label = "Tìm trận",
-          highlighted = false,
-          onClick = {
-            controlsVisible = false
-            onOpenMatchFinder()
-          },
-        )
+          Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text(
+                text = channel?.name ?: "IPTV PRO",
+                color = Color.White,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+              )
+              if (channel?.isLive == true) {
+                Box(
+                  modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(TurboLiveRed)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                  Text("LIVE", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                }
+              }
+            }
+            channelEpg?.current?.let { nowProg ->
+              Text(
+                text = "${nowProg.timeRangeText()} • ${nowProg.title}",
+                color = TurboCyanBright,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
 
-        // Multi-View (2 / 3 / 4 Split Screen)
-        CompactOverlayChip(
-          icon = Icons.Rounded.GridView,
-          label = "Chia MH",
-          highlighted = false,
-          onClick = {
-            controlsVisible = false
-            onOpenMultiView()
-          },
-        )
-
-        // Audio / Subtitle Track Switcher
-        CompactOverlayChip(
-          icon = Icons.Rounded.ClosedCaption,
-          label = null,
-          highlighted = playbackState.selectedSubtitleTrackId != "off",
-          onClick = {
-            interactionCounter++
-            showTrackDialog = true
-          },
-        )
-
-        // PiP Button (API 26+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          // Sleep Timer
           CompactOverlayChip(
-            icon = Icons.Rounded.PictureInPictureAlt,
+            icon = Icons.Rounded.Bedtime,
+            label = if (sleepTimerRemainingSec > 0L) formatCountdown(sleepTimerRemainingSec) else null,
+            highlighted = sleepTimerRemainingSec > 0L,
+            onClick = {
+              interactionCounter++
+              showSleepTimerDialog = true
+            },
+          )
+
+          // Live Foreign-Channel Translation (Voice + Subtitles + AI Engine badge)
+          CompactOverlayChip(
+            icon = Icons.Rounded.Translate,
+            label = translateChipLabel,
+            highlighted = translationSettings.enabled,
+            onClick = {
+              interactionCounter++
+              showTranslationDialog = true
+            },
+          )
+
+          // Match Finder (Tìm trận đấu bóng đá)
+          CompactOverlayChip(
+            icon = Icons.Rounded.SportsSoccer,
+            label = "Tìm trận",
+            highlighted = false,
+            onClick = {
+              controlsVisible = false
+              onOpenMatchFinder()
+            },
+          )
+
+          // Multi-View (2 / 3 / 4 Split Screen)
+          CompactOverlayChip(
+            icon = Icons.Rounded.GridView,
+            label = "Chia MH",
+            highlighted = false,
+            onClick = {
+              controlsVisible = false
+              onOpenMultiView()
+            },
+          )
+
+          // Audio / Subtitle Track Switcher
+          CompactOverlayChip(
+            icon = Icons.Rounded.ClosedCaption,
+            label = null,
+            highlighted = playbackState.selectedSubtitleTrackId != "off",
+            onClick = {
+              interactionCounter++
+              showTrackDialog = true
+            },
+          )
+
+          // PiP Button (API 26+)
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            CompactOverlayChip(
+              icon = Icons.Rounded.PictureInPictureAlt,
+              label = null,
+              highlighted = false,
+              onClick = {
+                controlsVisible = false
+                onEnterPip()
+              },
+            )
+          }
+
+          // Screen Lock Button
+          CompactOverlayChip(
+            icon = Icons.Rounded.LockOpen,
+            label = null,
+            highlighted = false,
+            onClick = {
+              isLocked = true
+              controlsVisible = false
+              lockHintVisible = true
+              interactionCounter++
+            },
+          )
+
+          // Aspect Ratio Quick Cycle
+          CompactOverlayChip(
+            icon = Icons.Rounded.AspectRatio,
+            label = aspectRatio.label,
+            highlighted = false,
+            onClick = {
+              interactionCounter++
+              onCycleAspectRatio()
+            },
+          )
+
+          // Quick Channel Drawer Button
+          CompactOverlayChip(
+            icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
+            label = "Kênh",
+            highlighted = true,
+            onClick = {
+              controlsVisible = false
+              onDrawerOpenChange(true)
+            },
+          )
+
+          // Direct Settings Shortcut from Fullscreen
+          CompactOverlayChip(
+            icon = Icons.Rounded.Settings,
             label = null,
             highlighted = false,
             onClick = {
               controlsVisible = false
-              onEnterPip()
+              onOpenSettings()
             },
           )
         }
-
-        // Screen Lock Button
-        CompactOverlayChip(
-          icon = Icons.Rounded.LockOpen,
-          label = null,
-          highlighted = false,
-          onClick = {
-            isLocked = true
-            controlsVisible = false
-            lockHintVisible = true
-            interactionCounter++
-          },
-        )
-
-        // Aspect Ratio Quick Cycle
-        CompactOverlayChip(
-          icon = Icons.Rounded.AspectRatio,
-          label = aspectRatio.label,
-          highlighted = false,
-          onClick = {
-            interactionCounter++
-            onCycleAspectRatio()
-          },
-        )
-
-        // Quick Channel Drawer Button
-        CompactOverlayChip(
-          icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
-          label = "Kênh",
-          highlighted = true,
-          onClick = {
-            controlsVisible = false
-            onDrawerOpenChange(true)
-          },
-        )
-
-        // Direct Settings Shortcut from Fullscreen
-        CompactOverlayChip(
-          icon = Icons.Rounded.Settings,
-          label = null,
-          highlighted = false,
-          onClick = {
-            controlsVisible = false
-            onOpenSettings()
-          },
-        )
       }
     }
 
@@ -1388,7 +1567,8 @@ fun VideoPlayerSection(
       }
     }
 
-    // TV Channel Zap Info Banner (brief 3s OSD when changing channel with TV remote in Fullscreen)
+    // TV / Fullscreen Channel Zap Info Banner (responsive: never squashes vertically on narrow Portrait screens!)
+    val showTvRemoteHint = screenWidthDp >= 680
     AnimatedVisibility(
       visible = isFullscreen && zapOsdVisible && !controlsVisible && !drawerOpen && channel != null,
       enter = fadeIn(),
@@ -1396,75 +1576,106 @@ fun VideoPlayerSection(
       modifier = Modifier
         .align(Alignment.BottomCenter)
         .fillMaxWidth()
-        .padding(horizontal = 28.dp, vertical = 22.dp),
+        .padding(
+          horizontal = if (isCompactFullscreen) 12.dp else 28.dp,
+          vertical = if (isCompactFullscreen) 16.dp else 22.dp,
+        ),
     ) {
       channel?.let { ch ->
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier
-            .fillMaxWidth()
-            .neonCyanGlow(cornerRadius = 16.dp, alpha = 0.28f, spread = 6.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xE00A121D))
-            .border(1.2.dp, TurboCyanBright.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+        Box(
+          modifier = Modifier.fillMaxWidth(),
+          contentAlignment = Alignment.Center,
         ) {
-          ChannelLogoTile(channel = ch, isSelected = true)
-          Spacer(Modifier.width(14.dp))
-          Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              if (channelIndexLabel.isNotBlank()) {
-                Text(
-                  text = channelIndexLabel,
-                  color = TurboCyanBright,
-                  fontSize = 15.sp,
-                  fontWeight = FontWeight.ExtraBold,
-                  fontFamily = FontFamily.Monospace,
-                )
-              }
-              Text(
-                text = ch.name,
-                color = Color.White,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              if (ch.isLive) {
-                Box(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(TurboLiveRed)
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-                ) {
-                  Text("LIVE", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .fillMaxWidth()
+              .widthIn(max = 820.dp)
+              .neonCyanGlow(cornerRadius = 16.dp, alpha = 0.28f, spread = 6.dp)
+              .clip(RoundedCornerShape(16.dp))
+              .background(Color(0xE60A121D))
+              .border(1.2.dp, TurboCyanBright.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+              .padding(
+                horizontal = if (isCompactFullscreen) 12.dp else 16.dp,
+                vertical = if (isCompactFullscreen) 10.dp else 12.dp,
+              ),
+          ) {
+            ChannelLogoTile(
+              channel = ch,
+              isSelected = true,
+              width = if (isCompactFullscreen) 46.dp else 58.dp,
+              height = if (isCompactFullscreen) 38.dp else 46.dp,
+            )
+            Spacer(Modifier.width(if (isCompactFullscreen) 10.dp else 14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                if (channelIndexLabel.isNotBlank()) {
+                  Text(
+                    text = channelIndexLabel,
+                    color = TurboCyanBright,
+                    fontSize = if (isCompactFullscreen) 13.5.sp else 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                  )
                 }
-              }
-              Text(
-                text = "${ch.group} • ${playbackState.activeQualityLabel}",
-                color = TurboTextSecondary,
-                fontSize = 12.sp,
-              )
-              channelEpg?.current?.let { prog ->
                 Text(
-                  text = "• ${prog.title}",
-                  color = TurboCyanBright,
-                  fontSize = 12.sp,
+                  text = ch.name,
+                  color = Color.White,
+                  fontSize = if (isCompactFullscreen) 15.sp else 17.sp,
+                  fontWeight = FontWeight.Bold,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+              Spacer(Modifier.height(4.dp))
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                if (ch.isLive) {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(4.dp))
+                      .background(TurboLiveRed)
+                      .padding(horizontal = 6.dp, vertical = 1.dp),
+                  ) {
+                    Text("LIVE", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                  }
+                }
+                val metaLine = buildString {
+                  append("${ch.group} • ${playbackState.activeQualityLabel}")
+                  channelEpg?.current?.title?.takeIf { it.isNotBlank() }?.let {
+                    append(" • $it")
+                  }
+                }
+                Text(
+                  text = metaLine,
+                  color = TurboTextSecondary,
+                  fontSize = 11.5.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
                 )
               }
             }
+            if (showTvRemoteHint) {
+              Spacer(Modifier.width(12.dp))
+              Text(
+                text = "▲▼ Đổi kênh • OK Chọn kênh & Cài đặt",
+                color = TurboTextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+              )
+            }
           }
-          Text(
-            text = "▲▼ Đổi kênh • OK Chọn kênh & Cài đặt",
-            color = TurboTextMuted,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-          )
         }
       }
     }
@@ -1477,7 +1688,8 @@ fun VideoPlayerSection(
       modifier = Modifier
         .align(Alignment.CenterEnd)
         .fillMaxHeight()
-        .width(340.dp),
+        .fillMaxWidth(0.86f)
+        .widthIn(max = 340.dp),
     ) {
       FullscreenChannelDrawer(
         channels = drawerChannels,

@@ -67,7 +67,7 @@ import java.io.File
 class MainActivity : ComponentActivity() {
 
   private val viewModel: TurboIptvViewModel by viewModels()
-  private var isFullscreenActive: Boolean = true
+  private var isFullscreenActive: Boolean = false
   private var lastBackPressedMs: Long = 0L
   private var pendingInstallApkFile: File? = null
 
