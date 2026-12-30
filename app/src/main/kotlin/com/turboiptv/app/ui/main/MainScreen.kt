@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -57,10 +59,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +72,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -112,6 +118,13 @@ import com.turboiptv.app.ui.theme.TurboTextMuted
 import com.turboiptv.app.ui.theme.TurboTextPrimary
 import com.turboiptv.app.ui.theme.TurboTextSecondary
 import kotlinx.coroutines.delay
+
+private enum class MainLayoutMode {
+  FULLSCREEN,
+  TV_LANDSCAPE,
+  PHONE_LANDSCAPE,
+  PHONE_PORTRAIT,
+}
 
 @Composable
 fun MainScreen(
@@ -169,493 +182,519 @@ fun MainScreen(
   val idxInList = drawerList.indexOfFirst { it.id == activeChannel?.id }
   val indexLabel = if (idxInList >= 0) String.format("#%02d", idxInList + 1) else ""
 
-  // Keep a SINGLE persistent VideoPlayerSection / AndroidView(PlayerView) instance across
-  // Portrait <-> Landscape <-> Fullscreen transitions using movableContentOf so SurfaceView
-  // is NEVER destroyed/recreated on rotation (eliminates black screen & video flicker).
-  val latestUiState = rememberUpdatedState(uiState)
-  val latestPlaybackState = rememberUpdatedState(playbackState)
-  val latestTranslationState = rememberUpdatedState(translationState)
-  val latestPlayer = rememberUpdatedState(player)
-  val latestDrawerList = rememberUpdatedState(drawerList)
-  val latestActiveChannel = rememberUpdatedState(activeChannel)
-  val latestIndexLabel = rememberUpdatedState(indexLabel)
-  val latestOnDrawerOpenChange = rememberUpdatedState(onDrawerOpenChange)
-  val latestOnSelectChannel = rememberUpdatedState(onSelectChannel)
-  val latestOnSelectCategory = rememberUpdatedState(onSelectCategory)
-  val latestOnPrevChannel = rememberUpdatedState(onPrevChannel)
-  val latestOnNextChannel = rememberUpdatedState(onNextChannel)
-  val latestOnTogglePlayPause = rememberUpdatedState(onTogglePlayPause)
-  val latestOnStop = rememberUpdatedState(onStop)
-  val latestOnRetry = rememberUpdatedState(onRetry)
-  val latestOnCancelReconnect = rememberUpdatedState(onCancelReconnect)
-  val latestOnSeekFraction = rememberUpdatedState(onSeekFraction)
-  val latestOnSelectQuality = rememberUpdatedState(onSelectQuality)
-  val latestOnSelectAudioTrack = rememberUpdatedState(onSelectAudioTrack)
-  val latestOnSelectSubtitleTrack = rememberUpdatedState(onSelectSubtitleTrack)
-  val latestOnToggleMute = rememberUpdatedState(onToggleMute)
-  val latestOnSetMuted = rememberUpdatedState(onSetMuted)
-  val latestOnToggleFullscreen = rememberUpdatedState(onToggleFullscreen)
-  val latestOnOpenSettings = rememberUpdatedState(onOpenSettings)
-  val latestOnOpenDiscovery = rememberUpdatedState(onOpenDiscovery)
-  val latestOnOpenMatchFinder = rememberUpdatedState(onOpenMatchFinder)
-  val latestOnOpenMultiView = rememberUpdatedState(onOpenMultiView)
-  val latestOnVoiceSearchClick = rememberUpdatedState(onVoiceSearchClick)
-  val latestOnEnterPip = rememberUpdatedState(onEnterPip)
-  val latestOnCycleAspectRatio = rememberUpdatedState(onCycleAspectRatio)
-  val latestOnSetSleepTimerMinutes = rememberUpdatedState(onSetSleepTimerMinutes)
-  val latestOnUpdateTranslationSettings = rememberUpdatedState(onUpdateTranslationSettings)
-  val latestOnRequestMicPermission = rememberUpdatedState(onRequestMicPermission)
-  val latestOnTestTranslation = rememberUpdatedState(onTestTranslation)
-
-  val persistentPlayerSlot = remember {
-    movableContentOf<Boolean, Boolean> { full, fillBox ->
-      val curUi = latestUiState.value
-      val curActive = latestActiveChannel.value
-      VideoPlayerSection(
-        player = latestPlayer.value,
-        channel = curActive,
-        channelEpg = curActive?.let { curUi.epgFor(it) },
-        drawerChannels = latestDrawerList.value,
-        drawerCategories = curUi.categories,
-        selectedCategory = curUi.selectedCategory,
-        playbackState = latestPlaybackState.value,
-        aspectRatio = curUi.settings.aspectRatio,
-        showHud = curUi.settings.showHud,
-        isFullscreen = full,
-        fillContainer = fillBox,
-        drawerOpen = curUi.isFullscreenDrawerOpen,
-        isInPipMode = curUi.isInPipMode,
-        isInitialLoading = curUi.isInitialLoading,
-        sleepTimerRemainingSec = curUi.sleepTimerRemainingSec,
-        tvNumberInput = curUi.tvNumberInput,
-        channelZapBannerTick = curUi.channelZapBannerTick,
-        channelIndexLabel = latestIndexLabel.value,
-        translationSettings = curUi.settings.translation,
-        translationState = latestTranslationState.value,
-        onDrawerOpenChange = { latestOnDrawerOpenChange.value(it) },
-        onSelectChannel = { latestOnSelectChannel.value(it) },
-        onSelectCategory = { latestOnSelectCategory.value(it) },
-        onPrevChannel = { latestOnPrevChannel.value() },
-        onNextChannel = { latestOnNextChannel.value() },
-        onTogglePlayPause = { latestOnTogglePlayPause.value() },
-        onStop = { latestOnStop.value() },
-        onRetry = { latestOnRetry.value() },
-        onCancelReconnect = { latestOnCancelReconnect.value() },
-        onSeekFraction = { latestOnSeekFraction.value(it) },
-        onSelectQuality = { latestOnSelectQuality.value(it) },
-        onSelectAudioTrack = { latestOnSelectAudioTrack.value(it) },
-        onSelectSubtitleTrack = { latestOnSelectSubtitleTrack.value(it) },
-        onToggleMute = { latestOnToggleMute.value() },
-        onSetMuted = { latestOnSetMuted.value(it) },
-        onToggleFullscreen = { latestOnToggleFullscreen.value() },
-        onOpenSettings = { latestOnOpenSettings.value() },
-        onOpenDiscovery = { latestOnOpenDiscovery.value() },
-        onOpenMatchFinder = { latestOnOpenMatchFinder.value() },
-        onOpenMultiView = { latestOnOpenMultiView.value() },
-        onVoiceSearchClick = { latestOnVoiceSearchClick.value() },
-        onEnterPip = { latestOnEnterPip.value() },
-        onCycleAspectRatio = { latestOnCycleAspectRatio.value() },
-        onSetSleepTimerMinutes = { latestOnSetSleepTimerMinutes.value(it) },
-        onUpdateTranslationSettings = { latestOnUpdateTranslationSettings.value(it) },
-        onRequestMicPermission = { latestOnRequestMicPermission.value() },
-        onTestTranslation = { latestOnTestTranslation.value() },
-        epgLookup = { ch -> latestUiState.value.epgFor(ch) },
-      )
-    }
+  val isFullEdgeToEdge = uiState.isInPipMode || uiState.isFullscreen
+  val layoutMode = when {
+    isFullEdgeToEdge -> MainLayoutMode.FULLSCREEN
+    isTvOrTabletLandscape -> MainLayoutMode.TV_LANDSCAPE
+    isPhoneLandscape -> MainLayoutMode.PHONE_LANDSCAPE
+    else -> MainLayoutMode.PHONE_PORTRAIT
   }
 
-  if (uiState.isInPipMode || uiState.isFullscreen) {
-    // True edge-to-edge fullscreen / PiP: zero system-bar or cutout padding
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .background(Color.Black),
-    ) {
-      persistentPlayerSlot(uiState.isFullscreen, true)
-    }
-  } else if (isTvOrTabletLandscape) {
-    // =========================================================================
-    // ANDROID TV / TV BOX / TABLET LANDSCAPE 2-COLUMN PRO DASHBOARD
-    // =========================================================================
-    Row(
-      modifier = Modifier
-        .fillMaxSize()
-        .background(TurboBgDeep)
-        .statusBarsPadding()
-        .navigationBarsPadding()
-        .padding(horizontal = 18.dp, vertical = 10.dp),
-      horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-      // LEFT PANE (~58%): Top Bar + Live Preview + Now Playing Info + Remote Guide
-      Column(
-        modifier = Modifier
-          .weight(0.58f)
-          .fillMaxHeight(),
-      ) {
-        TurboTopBar(
-          sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
-          translationEnabled = uiState.settings.translation.enabled,
-          onClickSleepTimer = { showSleepTimerFromTopBar = true },
-          onClickTranslation = { showTranslationFromTopBar = true },
-          onClickDiscovery = onOpenDiscovery,
-          onClickMatchFinder = onOpenMatchFinder,
-          onClickMultiView = onOpenMultiView,
-          onVoiceSearchClick = onVoiceSearchClick,
-          onOpenSettings = onOpenSettings,
-          isTvCompact = true,
-        )
+  val density = LocalDensity.current
+  val layoutDirection = LocalLayoutDirection.current
+  val sysBars = WindowInsets.systemBars
+  val insetLeftPx = if (isFullEdgeToEdge) 0 else sysBars.getLeft(density, layoutDirection)
+  val insetRightPx = if (isFullEdgeToEdge) 0 else sysBars.getRight(density, layoutDirection)
+  val insetTopPx = if (isFullEdgeToEdge) 0 else sysBars.getTop(density)
+  val insetBottomPx = if (isFullEdgeToEdge) 0 else sysBars.getBottom(density)
 
-        Spacer(Modifier.height(6.dp))
+  val tvVideoInt = remember { MutableInteractionSource() }
+  val tvVideoFocused by tvVideoInt.collectIsFocusedAsState()
 
-        // Rounded TV Live Preview Video Frame (single focus target -> 1 press OK enters Fullscreen!)
-        val videoInt = remember { MutableInteractionSource() }
-        val videoFocused by videoInt.collectIsFocusedAsState()
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f)
-            .then(
-              if (videoFocused) {
-                Modifier.neonCyanGlow(cornerRadius = 14.dp, alpha = 0.45f, spread = 7.dp)
-              } else {
-                Modifier
-              },
-            )
-            .clip(RoundedCornerShape(14.dp))
-            .border(
-              width = if (videoFocused) 2.2.dp else 1.dp,
-              color = if (videoFocused) Color.White else Color(0xFF1F2D3D),
-              shape = RoundedCornerShape(14.dp),
-            )
-            .clickable(interactionSource = videoInt, indication = null) { onToggleFullscreen() },
-        ) {
-          persistentPlayerSlot(false, true)
-        }
-
-        if (uiState.healthScan.isScanning) {
-          Spacer(Modifier.height(6.dp))
-          HealthScanBanner(
-            checked = uiState.healthScan.checkedCount,
-            total = uiState.healthScan.totalCount,
-            online = uiState.healthScan.onlineCount,
-            offline = uiState.healthScan.offlineCount,
-            onStop = onStopHealthScan,
-          )
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        TvNowPlayingCard(
-          channel = uiState.activeChannel,
-          epgStatus = uiState.activeChannel?.let { uiState.epgFor(it) },
-          qualityLabel = playbackState.activeQualityLabel,
-          onEnterFullscreen = onToggleFullscreen,
-        )
-      }
-
-      // RIGHT PANE (~42%): Search + Sources + Branch Chips + Numbered TV Channel List
-      Column(
-        modifier = Modifier
-          .weight(0.42f)
-          .fillMaxHeight()
-          .clip(RoundedCornerShape(16.dp))
-          .background(Color(0xFF0C131C))
-          .border(1.dp, Color(0xFF1C2837), RoundedCornerShape(16.dp))
-          .padding(top = 12.dp),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-        ) {
-          TurboSearchPill(
-            query = uiState.searchQuery,
-            onQueryChange = onSearchQueryChange,
-            modifier = Modifier.weight(1f),
-          )
-          VoiceMicIconButton(onClick = onVoiceSearchClick)
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        if (uiState.playlists.size > 1) {
-          LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(bottom = 8.dp),
-          ) {
-            item(key = "tv_src_all") {
-              SourcePillChip(
-                label = "Tất cả (${uiState.channels.size})",
-                selected = uiState.selectedPlaylistId == null,
-                onClick = { onSelectPlaylistFilter(null) },
-              )
-            }
-            items(uiState.playlists, key = { it.id }) { src ->
-              SourcePillChip(
-                label = "${src.name} (${src.channelCount})",
-                selected = uiState.selectedPlaylistId == src.id,
-                onClick = { onSelectPlaylistFilter(src.id) },
-              )
-            }
-          }
-        }
-
-        LazyRow(
-          contentPadding = PaddingValues(horizontal = 12.dp),
-          horizontalArrangement = Arrangement.spacedBy(7.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          items(uiState.categories, key = { it }) { category ->
-            CategoryFilterChip(
-              label = category,
-              selected = uiState.selectedCategory == category,
-              onClick = { onSelectCategory(category) },
-            )
-          }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        ChannelListSection(
-          uiState = uiState,
-          showNumbers = true,
-          doubleClickActiveEntersFullscreen = true,
-          autoFocusActiveChannel = true,
-          onSelectChannel = onSelectChannel,
-          onToggleFullscreen = onToggleFullscreen,
-          onLongClickChannel = { channelBeingEdited = it },
-          onToggleFavorite = onToggleFavorite,
-          onOpenSettings = onOpenSettings,
-          horizontalPadding = 12.dp,
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f),
-        )
-      }
-    }
-  } else if (isPhoneLandscape) {
-    // =========================================================================
-    // COMPACT PHONE LANDSCAPE SPLIT (used only if user disables auto-fullscreen)
-    // =========================================================================
-    Row(
-      modifier = Modifier
-        .fillMaxSize()
-        .background(TurboBgDeep)
-        .statusBarsPadding()
-        .navigationBarsPadding()
-        .padding(horizontal = 12.dp, vertical = 6.dp),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+  // Single root Layout keeps VideoPlayerSection / AndroidView(PlayerView) permanently at child #0
+  // across Portrait <-> Landscape <-> Fullscreen <-> PiP transitions without EVER detaching,
+  // reparenting, or resetting its video surface (zero crop, zero black flash, zero BLAST stall).
+  Layout(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(if (isFullEdgeToEdge) Color.Black else TurboBgDeep),
+    content = {
+      // Child #0 (ALWAYS present in exact same Compose slot): Persistent Video Player
       Box(
         modifier = Modifier
-          .weight(0.54f)
-          .fillMaxHeight()
-          .clip(RoundedCornerShape(12.dp))
-          .border(1.dp, Color(0xFF1F2D3D), RoundedCornerShape(12.dp)),
+          .layoutId("player")
+          .then(
+            when (layoutMode) {
+              MainLayoutMode.TV_LANDSCAPE -> {
+                Modifier
+                  .then(
+                    if (tvVideoFocused) {
+                      Modifier.neonCyanGlow(cornerRadius = 14.dp, alpha = 0.45f, spread = 7.dp)
+                    } else {
+                      Modifier
+                    },
+                  )
+                  .clip(RoundedCornerShape(14.dp))
+                  .border(
+                    width = if (tvVideoFocused) 2.2.dp else 1.dp,
+                    color = if (tvVideoFocused) Color.White else Color(0xFF1F2D3D),
+                    shape = RoundedCornerShape(14.dp),
+                  )
+                  .clickable(interactionSource = tvVideoInt, indication = null) { onToggleFullscreen() }
+              }
+
+              MainLayoutMode.PHONE_LANDSCAPE -> {
+                Modifier
+                  .clip(RoundedCornerShape(12.dp))
+                  .border(1.dp, Color(0xFF1F2D3D), RoundedCornerShape(12.dp))
+              }
+
+              else -> Modifier
+            },
+          ),
       ) {
-        persistentPlayerSlot(false, true)
-      }
-
-      Column(
-        modifier = Modifier
-          .weight(0.46f)
-          .fillMaxHeight()
-          .clip(RoundedCornerShape(14.dp))
-          .background(Color(0xFF0C131C))
-          .border(1.dp, Color(0xFF1C2837), RoundedCornerShape(14.dp))
-          .padding(top = 8.dp),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp),
-        ) {
-          TurboSearchPill(
-            query = uiState.searchQuery,
-            onQueryChange = onSearchQueryChange,
-            modifier = Modifier.weight(1f),
-          )
-          IconButton(
-            onClick = onOpenSettings,
-            modifier = Modifier.size(34.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Menu,
-              contentDescription = "Cài đặt",
-              tint = TurboTextPrimary,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        LazyRow(
-          contentPadding = PaddingValues(horizontal = 10.dp),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          items(uiState.categories, key = { it }) { category ->
-            CategoryFilterChip(
-              label = category,
-              selected = uiState.selectedCategory == category,
-              onClick = { onSelectCategory(category) },
-            )
-          }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        ChannelListSection(
-          uiState = uiState,
-          showNumbers = false,
-          doubleClickActiveEntersFullscreen = true,
-          autoFocusActiveChannel = false,
+        VideoPlayerSection(
+          player = player,
+          channel = activeChannel,
+          channelEpg = activeChannel?.let { uiState.epgFor(it) },
+          drawerChannels = drawerList,
+          drawerCategories = uiState.categories,
+          selectedCategory = uiState.selectedCategory,
+          playbackState = playbackState,
+          aspectRatio = uiState.settings.aspectRatio,
+          showHud = uiState.settings.showHud,
+          isFullscreen = uiState.isFullscreen,
+          fillContainer = true,
+          drawerOpen = uiState.isFullscreenDrawerOpen,
+          isInPipMode = uiState.isInPipMode,
+          isInitialLoading = uiState.isInitialLoading,
+          sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
+          tvNumberInput = uiState.tvNumberInput,
+          channelZapBannerTick = uiState.channelZapBannerTick,
+          channelIndexLabel = indexLabel,
+          translationSettings = uiState.settings.translation,
+          translationState = translationState,
+          onDrawerOpenChange = onDrawerOpenChange,
           onSelectChannel = onSelectChannel,
+          onSelectCategory = onSelectCategory,
+          onPrevChannel = onPrevChannel,
+          onNextChannel = onNextChannel,
+          onTogglePlayPause = onTogglePlayPause,
+          onStop = onStop,
+          onRetry = onRetry,
+          onCancelReconnect = onCancelReconnect,
+          onSeekFraction = onSeekFraction,
+          onSelectQuality = onSelectQuality,
+          onSelectAudioTrack = onSelectAudioTrack,
+          onSelectSubtitleTrack = onSelectSubtitleTrack,
+          onToggleMute = onToggleMute,
+          onSetMuted = onSetMuted,
           onToggleFullscreen = onToggleFullscreen,
-          onLongClickChannel = { channelBeingEdited = it },
-          onToggleFavorite = onToggleFavorite,
           onOpenSettings = onOpenSettings,
-          horizontalPadding = 10.dp,
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f),
-        )
-      }
-    }
-  } else {
-    // =========================================================================
-    // PHONE PORTRAIT LAYOUT (Exact TurboIPTV Mobile Design)
-    // =========================================================================
-    Column(
-      modifier = Modifier
-        .fillMaxSize()
-        .background(TurboBgDeep)
-        .statusBarsPadding()
-        .navigationBarsPadding(),
-    ) {
-      TurboTopBar(
-        sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
-        translationEnabled = uiState.settings.translation.enabled,
-        onClickSleepTimer = { showSleepTimerFromTopBar = true },
-        onClickTranslation = { showTranslationFromTopBar = true },
-        onClickDiscovery = onOpenDiscovery,
-        onClickMatchFinder = onOpenMatchFinder,
-        onClickMultiView = onOpenMultiView,
-        onVoiceSearchClick = onVoiceSearchClick,
-        onOpenSettings = onOpenSettings,
-        isTvCompact = false,
-      )
-
-      persistentPlayerSlot(false, false)
-
-      if (uiState.healthScan.isScanning) {
-        HealthScanBanner(
-          checked = uiState.healthScan.checkedCount,
-          total = uiState.healthScan.totalCount,
-          online = uiState.healthScan.onlineCount,
-          offline = uiState.healthScan.offlineCount,
-          onStop = onStopHealthScan,
+          onOpenDiscovery = onOpenDiscovery,
+          onOpenMatchFinder = onOpenMatchFinder,
+          onOpenMultiView = onOpenMultiView,
+          onVoiceSearchClick = onVoiceSearchClick,
+          onEnterPip = onEnterPip,
+          onCycleAspectRatio = onCycleAspectRatio,
+          onSetSleepTimerMinutes = onSetSleepTimerMinutes,
+          onUpdateTranslationSettings = onUpdateTranslationSettings,
+          onRequestMicPermission = onRequestMicPermission,
+          onTestTranslation = onTestTranslation,
+          epgLookup = { ch -> uiState.epgFor(ch) },
         )
       }
 
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-      ) {
-        val rawHeader = uiState.activeChannel?.headerSubtitle
-        val displayHeader = when {
-          uiState.activeChannel == null -> "Danh sách kênh • Trống"
-          rawHeader.isNullOrBlank() -> "${uiState.activeChannel?.name} • Trực tiếp"
-          rawHeader.startsWith("Undefined", ignoreCase = true) ->
-            "${uiState.activeChannel?.name ?: "IPTV"} • Trực tiếp"
-          else -> rawHeader
-        }
-        Text(
-          text = displayHeader,
-          color = TurboTextPrimary,
-          fontSize = 15.sp,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-        )
+      // Chrome children for non-fullscreen layouts
+      when (layoutMode) {
+        MainLayoutMode.FULLSCREEN -> Unit
 
-        TurboSearchPill(
-          query = uiState.searchQuery,
-          onQueryChange = onSearchQueryChange,
-          modifier = Modifier.width(166.dp),
-        )
-
-        VoiceMicIconButton(onClick = onVoiceSearchClick)
-      }
-
-      if (uiState.playlists.size > 1) {
-        LazyRow(
-          contentPadding = PaddingValues(horizontal = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(7.dp),
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 9.dp),
-        ) {
-          item(key = "src_all") {
-            SourcePillChip(
-              label = "Tất cả nguồn (${uiState.channels.size})",
-              selected = uiState.selectedPlaylistId == null,
-              onClick = { onSelectPlaylistFilter(null) },
+        MainLayoutMode.TV_LANDSCAPE -> {
+          Box(modifier = Modifier.layoutId("topBar")) {
+            TurboTopBar(
+              sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
+              translationEnabled = uiState.settings.translation.enabled,
+              onClickSleepTimer = { showSleepTimerFromTopBar = true },
+              onClickTranslation = { showTranslationFromTopBar = true },
+              onClickDiscovery = onOpenDiscovery,
+              onClickMatchFinder = onOpenMatchFinder,
+              onClickMultiView = onOpenMultiView,
+              onVoiceSearchClick = onVoiceSearchClick,
+              onOpenSettings = onOpenSettings,
+              isTvCompact = true,
             )
           }
-          items(uiState.playlists, key = { it.id }) { src ->
-            SourcePillChip(
-              label = "${src.name} (${src.channelCount})",
-              selected = uiState.selectedPlaylistId == src.id,
-              onClick = { onSelectPlaylistFilter(src.id) },
+
+          Column(modifier = Modifier.layoutId("bottomPanel")) {
+            if (uiState.healthScan.isScanning) {
+              HealthScanBanner(
+                checked = uiState.healthScan.checkedCount,
+                total = uiState.healthScan.totalCount,
+                online = uiState.healthScan.onlineCount,
+                offline = uiState.healthScan.offlineCount,
+                onStop = onStopHealthScan,
+              )
+              Spacer(Modifier.height(6.dp))
+            }
+            TvNowPlayingCard(
+              channel = uiState.activeChannel,
+              epgStatus = uiState.activeChannel?.let { uiState.epgFor(it) },
+              qualityLabel = playbackState.activeQualityLabel,
+              onEnterFullscreen = onToggleFullscreen,
+            )
+          }
+
+          Column(
+            modifier = Modifier
+              .layoutId("rightPane")
+              .clip(RoundedCornerShape(16.dp))
+              .background(Color(0xFF0C131C))
+              .border(1.dp, Color(0xFF1C2837), RoundedCornerShape(16.dp))
+              .padding(top = 12.dp),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            ) {
+              TurboSearchPill(
+                query = uiState.searchQuery,
+                onQueryChange = onSearchQueryChange,
+                modifier = Modifier.weight(1f),
+              )
+              VoiceMicIconButton(onClick = onVoiceSearchClick)
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            if (uiState.playlists.size > 1) {
+              LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(bottom = 8.dp),
+              ) {
+                item(key = "tv_src_all") {
+                  SourcePillChip(
+                    label = "Tất cả (${uiState.channels.size})",
+                    selected = uiState.selectedPlaylistId == null,
+                    onClick = { onSelectPlaylistFilter(null) },
+                  )
+                }
+                items(uiState.playlists, key = { it.id }) { src ->
+                  SourcePillChip(
+                    label = "${src.name} (${src.channelCount})",
+                    selected = uiState.selectedPlaylistId == src.id,
+                    onClick = { onSelectPlaylistFilter(src.id) },
+                  )
+                }
+              }
+            }
+
+            LazyRow(
+              contentPadding = PaddingValues(horizontal = 12.dp),
+              horizontalArrangement = Arrangement.spacedBy(7.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              items(uiState.categories, key = { it }) { category ->
+                CategoryFilterChip(
+                  label = category,
+                  selected = uiState.selectedCategory == category,
+                  onClick = { onSelectCategory(category) },
+                )
+              }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            ChannelListSection(
+              uiState = uiState,
+              showNumbers = true,
+              doubleClickActiveEntersFullscreen = true,
+              autoFocusActiveChannel = true,
+              onSelectChannel = onSelectChannel,
+              onToggleFullscreen = onToggleFullscreen,
+              onLongClickChannel = { channelBeingEdited = it },
+              onToggleFavorite = onToggleFavorite,
+              onOpenSettings = onOpenSettings,
+              horizontalPadding = 12.dp,
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            )
+          }
+        }
+
+        MainLayoutMode.PHONE_LANDSCAPE -> {
+          Column(
+            modifier = Modifier
+              .layoutId("rightPane")
+              .clip(RoundedCornerShape(14.dp))
+              .background(Color(0xFF0C131C))
+              .border(1.dp, Color(0xFF1C2837), RoundedCornerShape(14.dp))
+              .padding(top = 8.dp),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+            ) {
+              TurboSearchPill(
+                query = uiState.searchQuery,
+                onQueryChange = onSearchQueryChange,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.size(34.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Menu,
+                  contentDescription = "Cài đặt",
+                  tint = TurboTextPrimary,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            LazyRow(
+              contentPadding = PaddingValues(horizontal = 10.dp),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              items(uiState.categories, key = { it }) { category ->
+                CategoryFilterChip(
+                  label = category,
+                  selected = uiState.selectedCategory == category,
+                  onClick = { onSelectCategory(category) },
+                )
+              }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            ChannelListSection(
+              uiState = uiState,
+              showNumbers = false,
+              doubleClickActiveEntersFullscreen = true,
+              autoFocusActiveChannel = false,
+              onSelectChannel = onSelectChannel,
+              onToggleFullscreen = onToggleFullscreen,
+              onLongClickChannel = { channelBeingEdited = it },
+              onToggleFavorite = onToggleFavorite,
+              onOpenSettings = onOpenSettings,
+              horizontalPadding = 10.dp,
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            )
+          }
+        }
+
+        MainLayoutMode.PHONE_PORTRAIT -> {
+          Box(modifier = Modifier.layoutId("topBar")) {
+            TurboTopBar(
+              sleepTimerRemainingSec = uiState.sleepTimerRemainingSec,
+              translationEnabled = uiState.settings.translation.enabled,
+              onClickSleepTimer = { showSleepTimerFromTopBar = true },
+              onClickTranslation = { showTranslationFromTopBar = true },
+              onClickDiscovery = onOpenDiscovery,
+              onClickMatchFinder = onOpenMatchFinder,
+              onClickMultiView = onOpenMultiView,
+              onVoiceSearchClick = onVoiceSearchClick,
+              onOpenSettings = onOpenSettings,
+              isTvCompact = false,
+            )
+          }
+
+          Column(modifier = Modifier.layoutId("bottomPanel")) {
+            if (uiState.healthScan.isScanning) {
+              HealthScanBanner(
+                checked = uiState.healthScan.checkedCount,
+                total = uiState.healthScan.totalCount,
+                online = uiState.healthScan.onlineCount,
+                offline = uiState.healthScan.offlineCount,
+                onStop = onStopHealthScan,
+              )
+            }
+
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+              val rawHeader = uiState.activeChannel?.headerSubtitle
+              val displayHeader = when {
+                uiState.activeChannel == null -> "Danh sách kênh • Trống"
+                rawHeader.isNullOrBlank() -> "${uiState.activeChannel?.name} • Trực tiếp"
+                rawHeader.startsWith("Undefined", ignoreCase = true) ->
+                  "${uiState.activeChannel?.name ?: "IPTV"} • Trực tiếp"
+                else -> rawHeader
+              }
+              Text(
+                text = displayHeader,
+                color = TurboTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+
+              TurboSearchPill(
+                query = uiState.searchQuery,
+                onQueryChange = onSearchQueryChange,
+                modifier = Modifier.width(166.dp),
+              )
+
+              VoiceMicIconButton(onClick = onVoiceSearchClick)
+            }
+
+            if (uiState.playlists.size > 1) {
+              LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(bottom = 9.dp),
+              ) {
+                item(key = "src_all") {
+                  SourcePillChip(
+                    label = "Tất cả nguồn (${uiState.channels.size})",
+                    selected = uiState.selectedPlaylistId == null,
+                    onClick = { onSelectPlaylistFilter(null) },
+                  )
+                }
+                items(uiState.playlists, key = { it.id }) { src ->
+                  SourcePillChip(
+                    label = "${src.name} (${src.channelCount})",
+                    selected = uiState.selectedPlaylistId == src.id,
+                    onClick = { onSelectPlaylistFilter(src.id) },
+                  )
+                }
+              }
+            }
+
+            LazyRow(
+              contentPadding = PaddingValues(horizontal = 16.dp),
+              horizontalArrangement = Arrangement.spacedBy(9.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              items(uiState.categories, key = { it }) { category ->
+                CategoryFilterChip(
+                  label = category,
+                  selected = uiState.selectedCategory == category,
+                  onClick = { onSelectCategory(category) },
+                )
+              }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            ChannelListSection(
+              uiState = uiState,
+              showNumbers = false,
+              doubleClickActiveEntersFullscreen = false,
+              autoFocusActiveChannel = false,
+              onSelectChannel = onSelectChannel,
+              onToggleFullscreen = onToggleFullscreen,
+              onLongClickChannel = { channelBeingEdited = it },
+              onToggleFavorite = onToggleFavorite,
+              onOpenSettings = onOpenSettings,
+              horizontalPadding = 16.dp,
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
             )
           }
         }
       }
+    },
+  ) { measurables, constraints ->
+    val totalW = constraints.maxWidth
+    val totalH = constraints.maxHeight
+    val playerMeasurable = measurables.first { it.layoutId == "player" }
+    val topBarMeasurable = measurables.firstOrNull { it.layoutId == "topBar" }
+    val bottomPanelMeasurable = measurables.firstOrNull { it.layoutId == "bottomPanel" }
+    val rightPaneMeasurable = measurables.firstOrNull { it.layoutId == "rightPane" }
 
-      LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        items(uiState.categories, key = { it }) { category ->
-          CategoryFilterChip(
-            label = category,
-            selected = uiState.selectedCategory == category,
-            onClick = { onSelectCategory(category) },
-          )
+    when (layoutMode) {
+      MainLayoutMode.FULLSCREEN -> {
+        val playerPlaceable = playerMeasurable.measure(Constraints.fixed(totalW, totalH))
+        layout(totalW, totalH) {
+          playerPlaceable.placeRelative(0, 0)
         }
       }
 
-      Spacer(Modifier.height(12.dp))
+      MainLayoutMode.PHONE_PORTRAIT -> {
+        val safeW = (totalW - insetLeftPx - insetRightPx).coerceAtLeast(0)
+        val safeH = (totalH - insetTopPx - insetBottomPx).coerceAtLeast(0)
+        val topBarPlaceable = topBarMeasurable?.measure(
+          Constraints(minWidth = safeW, maxWidth = safeW, minHeight = 0, maxHeight = safeH),
+        )
+        val topBarH = topBarPlaceable?.height ?: 0
+        val playerH = (safeW * 9f / 16f).roundToInt().coerceIn(0, (safeH - topBarH).coerceAtLeast(0))
+        val playerPlaceable = playerMeasurable.measure(Constraints.fixed(safeW, playerH))
+        val bottomH = (safeH - topBarH - playerH).coerceAtLeast(0)
+        val bottomPlaceable = bottomPanelMeasurable?.measure(Constraints.fixed(safeW, bottomH))
 
-      ChannelListSection(
-        uiState = uiState,
-        showNumbers = false,
-        doubleClickActiveEntersFullscreen = false,
-        autoFocusActiveChannel = false,
-        onSelectChannel = onSelectChannel,
-        onToggleFullscreen = onToggleFullscreen,
-        onLongClickChannel = { channelBeingEdited = it },
-        onToggleFavorite = onToggleFavorite,
-        onOpenSettings = onOpenSettings,
-        horizontalPadding = 16.dp,
-        modifier = Modifier
-          .fillMaxWidth()
-          .weight(1f),
-      )
+        layout(totalW, totalH) {
+          topBarPlaceable?.placeRelative(insetLeftPx, insetTopPx)
+          playerPlaceable.placeRelative(insetLeftPx, insetTopPx + topBarH)
+          bottomPlaceable?.placeRelative(insetLeftPx, insetTopPx + topBarH + playerH)
+        }
+      }
+
+      MainLayoutMode.PHONE_LANDSCAPE -> {
+        val padH = 12.dp.roundToPx()
+        val padV = 6.dp.roundToPx()
+        val gap = 12.dp.roundToPx()
+        val originX = insetLeftPx + padH
+        val originY = insetTopPx + padV
+        val availW = (totalW - insetLeftPx - insetRightPx - padH * 2).coerceAtLeast(0)
+        val availH = (totalH - insetTopPx - insetBottomPx - padV * 2).coerceAtLeast(0)
+        val leftW = ((availW - gap).coerceAtLeast(0) * 0.54f).roundToInt()
+        val rightW = (availW - gap - leftW).coerceAtLeast(0)
+        val playerPlaceable = playerMeasurable.measure(Constraints.fixed(leftW, availH))
+        val rightPlaceable = rightPaneMeasurable?.measure(Constraints.fixed(rightW, availH))
+
+        layout(totalW, totalH) {
+          playerPlaceable.placeRelative(originX, originY)
+          rightPlaceable?.placeRelative(originX + leftW + gap, originY)
+        }
+      }
+
+      MainLayoutMode.TV_LANDSCAPE -> {
+        val padH = 18.dp.roundToPx()
+        val padV = 10.dp.roundToPx()
+        val colGap = 16.dp.roundToPx()
+        val topGap = 6.dp.roundToPx()
+        val bottomGap = 8.dp.roundToPx()
+        val originX = insetLeftPx + padH
+        val originY = insetTopPx + padV
+        val availW = (totalW - insetLeftPx - insetRightPx - padH * 2).coerceAtLeast(0)
+        val availH = (totalH - insetTopPx - insetBottomPx - padV * 2).coerceAtLeast(0)
+        val leftW = ((availW - colGap).coerceAtLeast(0) * 0.58f).roundToInt()
+        val rightW = (availW - colGap - leftW).coerceAtLeast(0)
+
+        val topBarPlaceable = topBarMeasurable?.measure(
+          Constraints(minWidth = leftW, maxWidth = leftW, minHeight = 0, maxHeight = availH),
+        )
+        val topBarH = topBarPlaceable?.height ?: 0
+        val bottomPlaceable = bottomPanelMeasurable?.measure(
+          Constraints(minWidth = leftW, maxWidth = leftW, minHeight = 0, maxHeight = (availH - topBarH).coerceAtLeast(0)),
+        )
+        val bottomH = bottomPlaceable?.height ?: 0
+        val playerH = (availH - topBarH - topGap - bottomGap - bottomH).coerceAtLeast(0)
+        val playerPlaceable = playerMeasurable.measure(Constraints.fixed(leftW, playerH))
+        val rightPlaceable = rightPaneMeasurable?.measure(Constraints.fixed(rightW, availH))
+
+        layout(totalW, totalH) {
+          topBarPlaceable?.placeRelative(originX, originY)
+          playerPlaceable.placeRelative(originX, originY + topBarH + topGap)
+          bottomPlaceable?.placeRelative(originX, originY + topBarH + topGap + playerH + bottomGap)
+          rightPlaceable?.placeRelative(originX + leftW + colGap, originY)
+        }
+      }
     }
   }
 

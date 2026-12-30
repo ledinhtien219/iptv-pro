@@ -758,15 +758,34 @@ private fun MultiViewVideoTile(
             setKeepContentOnPlayerReset(false)
             keepScreenOn = true
             this.player = player
+            addOnLayoutChangeListener { v, l, t, r, b, oldL, oldT, oldR, oldB ->
+              if ((r - l) != (oldR - oldL) || (b - t) != (oldB - oldT)) {
+                v.post {
+                  v.requestLayout()
+                  (v as? PlayerView)?.videoSurfaceView?.requestLayout()
+                }
+              }
+            }
           }
         },
         update = { view ->
+          var dirty = false
           if (view.resizeMode != resizeMode) {
             view.resizeMode = resizeMode
+            dirty = true
           }
           if (view.player !== player) {
             view.player = player
+            dirty = true
+          }
+          val orientKey = "${isLandscape}_${resizeMode}"
+          if (view.tag != orientKey) {
+            view.tag = orientKey
+            dirty = true
+          }
+          if (dirty) {
             view.requestLayout()
+            view.videoSurfaceView?.requestLayout()
           }
         },
         onRelease = { view ->

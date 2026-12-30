@@ -888,16 +888,19 @@ class MainActivity : ComponentActivity() {
     // Smooth YouTube-style physical rotation sync on Phones (Portrait <-> Landscape Fullscreen)
     val state = viewModel.uiState.value
     val isPhoneDevice = !isLandscapeBoxDevice && newConfig.smallestScreenWidthDp < 600
+    var targetFullscreen = state.isFullscreen
     if (isPhoneDevice) {
-      if (!viewModel.multiViewState.value.isActive && !state.showSettings && !state.isInPipMode && state.channels.isNotEmpty() && state.settings.autoRotateFullscreen) {
+      if (!viewModel.multiViewState.value.isActive && !state.showSettings && !state.isInPipMode && state.settings.autoRotateFullscreen) {
         when (newConfig.orientation) {
           Configuration.ORIENTATION_LANDSCAPE -> {
             if (!state.isFullscreen && activeOrientationLock != OrientationLock.PORTRAIT) {
+              targetFullscreen = true
               viewModel.setFullscreen(true)
             }
           }
           Configuration.ORIENTATION_PORTRAIT -> {
             if (state.isFullscreen && activeOrientationLock != OrientationLock.LANDSCAPE) {
+              targetFullscreen = false
               viewModel.setFullscreen(false)
             }
           }
@@ -907,6 +910,8 @@ class MainActivity : ComponentActivity() {
 
     if (viewModel.multiViewState.value.isActive && !state.isInPipMode) {
       isFullscreenActive = (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) || isTvOrBoxDevice
+    } else if (!state.showSettings && !state.isInPipMode) {
+      isFullscreenActive = targetFullscreen
     }
 
     configureDisplayCutoutMode()
@@ -918,6 +923,7 @@ class MainActivity : ComponentActivity() {
     } else {
       showSystemBars()
     }
+    window.decorView.requestApplyInsets()
   }
 
   override fun onDestroy() {

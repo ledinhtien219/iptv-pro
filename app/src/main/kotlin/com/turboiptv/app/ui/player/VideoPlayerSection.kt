@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -125,6 +126,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.turboiptv.app.R
 import com.turboiptv.app.model.AudioTrackOption
 import com.turboiptv.app.model.Channel
 import com.turboiptv.app.model.ChannelEpgStatus
@@ -443,10 +445,12 @@ fun VideoPlayerSection(
 
     val hideNativeSubtitles = translationSettings.enabled &&
       (translationSettings.showTranslatedSubtitles || playbackState.selectedSubtitleTrackId == "off")
+    val orientation = LocalConfiguration.current.orientation
+    val surfaceSizeKey = "${maxWidth.value.roundToInt()}x${maxHeight.value.roundToInt()}_${orientation}_${isFullscreen}_${aspectRatio.name}"
 
     AndroidView(
       factory = { ctx ->
-        PlayerView(ctx).apply {
+        (LayoutInflater.from(ctx).inflate(R.layout.turbo_player_view, null) as PlayerView).apply {
           layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -458,6 +462,14 @@ fun VideoPlayerSection(
           this.resizeMode = resizeMode
           this.subtitleView?.visibility = if (hideNativeSubtitles) android.view.View.GONE else android.view.View.VISIBLE
           this.player = player
+          addOnLayoutChangeListener { v, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if ((r - l) != (oldR - oldL) || (b - t) != (oldB - oldT)) {
+              v.post {
+                v.requestLayout()
+                (v as? PlayerView)?.videoSurfaceView?.requestLayout()
+              }
+            }
+          }
         }
       },
       update = { view ->
@@ -474,15 +486,24 @@ fun VideoPlayerSection(
         if (view.subtitleView?.visibility != expectedSubVis) {
           view.subtitleView?.visibility = expectedSubVis
         }
+        if (view.tag != surfaceSizeKey) {
+          view.tag = surfaceSizeKey
+          layoutDirty = true
+        }
         if (layoutDirty) {
           view.requestLayout()
+          view.videoSurfaceView?.requestLayout()
+          view.post {
+            view.requestLayout()
+            view.videoSurfaceView?.requestLayout()
+          }
         }
       },
       onReset = { view ->
-        // Keep the existing SurfaceView/PlayerView bound smoothly across movableContentOf relocations
         if (view.player !== player) {
           view.player = player
         }
+        view.requestLayout()
       },
       onRelease = { view ->
         view.player = null
